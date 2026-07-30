@@ -15,6 +15,10 @@ from .utils import ensure_dir, exports_root, json_dumps, json_loads, safe_filena
 REQUIRED_COLUMNS = ["Record-id", "Title", "Abstract"]
 
 
+class DataFileInUseError(RuntimeError):
+    pass
+
+
 def _column_key(value: object) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
 
@@ -120,7 +124,7 @@ def unlink_managed_file(path_value: str | Path | None) -> None:
         pass
 
 
-def save_data_file(user_id: int, project_id: int, uploaded_file: Any) -> dict[str, Any]:
+def save_data_file(user_id: int, project_id: int, uploaded_file: Any, purpose: str = "screening") -> dict[str, Any]:
     filename = safe_filename(uploaded_file.name)
     suffix = Path(filename).suffix.lower()
     stored_path = project_root(user_id, project_id) / f"{short_uuid()}_{filename}"
@@ -135,17 +139,17 @@ def save_data_file(user_id: int, project_id: int, uploaded_file: Any) -> dict[st
     created_at = utc_now_iso()
     file_id = db.execute(
         """
-        INSERT INTO data_files (project_id, user_id, filename, stored_path, file_type, row_count, abstract_count, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO data_files (project_id, user_id, filename, stored_path, file_type, row_count, abstract_count, purpose, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
-        (project_id, user_id, filename, str(stored_path), suffix.lstrip("."), row_count, abstract_count, created_at),
+        (project_id, user_id, filename, str(stored_path), suffix.lstrip("."), row_count, abstract_count, purpose, created_at),
     )
     if not db.fetch_one("SELECT active_data_file_id FROM projects WHERE id = ? AND active_data_file_id IS NOT NULL", (project_id,)):
         set_active_data_file(project_id, user_id, file_id)
     return {"file_id": file_id, "dataframe": df, "row_count": row_count, "abstract_count": abstract_count}
 
 
-def save_data_bytes(user_id: int, project_id: int, filename: str, file_bytes: bytes) -> dict[str, Any]:
+def save_data_bytes(user_id: int, project_id: int, filename: str, file_bytes: bytes, purpose: str = "screening") -> dict[str, Any]:
     safe_name = safe_filename(filename)
     suffix = Path(safe_name).suffix.lower()
     stored_path = project_root(user_id, project_id) / f"{short_uuid()}_{safe_name}"
@@ -160,10 +164,10 @@ def save_data_bytes(user_id: int, project_id: int, filename: str, file_bytes: by
     abstract_count = int(df["Abstract"].fillna("").astype(str).str.strip().ne("").sum())
     file_id = db.execute(
         """
-        INSERT INTO data_files (project_id, user_id, filename, stored_path, file_type, row_count, abstract_count, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO data_files (project_id, user_id, filename, stored_path, file_type, row_count, abstract_count, purpose, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
-        (project_id, user_id, safe_name, str(stored_path), suffix.lstrip("."), row_count, abstract_count, utc_now_iso()),
+        (project_id, user_id, safe_name, str(stored_path), suffix.lstrip("."), row_count, abstract_count, purpose, utc_now_iso()),
     )
     if not db.fetch_one("SELECT active_data_file_id FROM projects WHERE id = ? AND active_data_file_id IS NOT NULL", (project_id,)):
         set_active_data_file(project_id, user_id, file_id)
@@ -271,6 +275,18 @@ def delete_data_file(project_id: int, user_id: int, file_id: int) -> None:
     file_row = db.fetch_one("SELECT * FROM data_files WHERE id = ? AND project_id = ? AND user_id = ?", (file_id, project_id, user_id))
     if not file_row:
         return
+    review_dependency = db.fetch_one(
+        """
+        SELECT human_review_runs.id
+        FROM human_review_runs
+        JOIN screening_runs ON screening_runs.id = human_review_runs.screening_run_id
+        WHERE screening_runs.data_file_id = ?
+        LIMIT 1
+        """,
+        (file_id,),
+    )
+    if review_dependency:
+        raise DataFileInUseError("A human review batch depends on this data file.")
     artifact_paths = _collect_data_file_artifact_paths(file_id)
     with db.connect() as conn:
         conn.execute("DELETE FROM screening_runs WHERE data_file_id = ?", (file_id,))

@@ -351,7 +351,8 @@ def confirm_dialog(
             st.session_state.pop(key, None)
             st.rerun()
         if confirm_col.button(confirm_label, key=f"{key}_confirm", type="primary", use_container_width=True):
-            on_confirm()
+            if on_confirm() is False:
+                return
             st.session_state.pop(key, None)
             st.rerun()
 

@@ -8,7 +8,8 @@ from typing import Any, Callable
 import pandas as pd
 
 from . import db
-from .llm import chat_text, parse_single_row_csv
+from .llm import chat_text, get_active_api_config, parse_single_row_csv
+from .records import make_record_key
 from .prompting import (
     build_ai_expansion_prompt,
     build_bilingual_components_prompt,
@@ -22,6 +23,10 @@ from .storage import save_export_dataframe, source_export_path, unlink_managed_f
 from .utils import json_dumps, json_loads, utc_now_iso
 
 ProgressCallback = Callable[[int, int], None]
+
+
+class ScreeningRunInUseError(RuntimeError):
+    pass
 
 
 def _fallback_name(prefix: str, item_id: int) -> str:
@@ -427,7 +432,7 @@ def _coerce_dimension_value(value: Any) -> str:
     return cleaned if cleaned in {"yes", "no", "unclear"} else "unclear"
 
 
-def _coerce_output(output: dict[str, str], source: dict[str, Any], normalized_dims: list[dict[str, str]]) -> dict[str, Any]:
+def _coerce_output(output: dict[str, Any], source: dict[str, Any], normalized_dims: list[dict[str, str]]) -> dict[str, Any]:
     decision = (output.get("decision") or "maybe").strip().lower()
     if decision not in {"include", "exclude", "maybe"}:
         decision = "maybe"
@@ -437,16 +442,16 @@ def _coerce_output(output: dict[str, str], source: dict[str, Any], normalized_di
     rationale = str(output.get("rationale") or "The main unresolved domain remains unclear from the title and abstract.").strip()
     rationale = " ".join(rationale.split())
     return {
-        "row_index": source["row_index"],
-        "record_id": output.get("record_id", source["record_id"]),
-        "title": output.get("title", source["title"]),
+        "row_index": int(source["row_index"]),
+        "record_key": str(source.get("record_key") or ""),
+        "record_id": str(source["record_id"]),
+        "title": str(source["title"]),
         "decision": decision,
         "confidence": confidence,
         "primary_reason_code": _clean_reason_code(output.get("primary_reason_code"), decision, normalized_dims),
         "rationale": rationale,
         "dimensions": {dim["id"]: _coerce_dimension_value(output.get(dim["id"])) for dim in normalized_dims},
     }
-
 
 def _screen_single_record(user_id: int, prompt_text: str, source: dict[str, Any], csv_headers: list[str], normalized_dims: list[dict[str, str]], temperature: float) -> dict[str, Any]:
     user_prompt = (
@@ -471,18 +476,23 @@ def _screen_batch_records(user_id: int, prompt_text: str, batch: list[dict[str, 
     )
     raw = chat_text(user_id, "Return valid CSV for all supplied records only.", user_prompt, temperature=temperature)
     parsed = parse_single_row_csv(raw)
-    if len(parsed) < len(batch):
-        return [_screen_single_record(user_id, prompt_text, source, csv_headers, normalized_dims, temperature) for source in batch]
-    parsed_by_id = {str(item.get("record_id", "")).strip(): item for item in parsed if item.get("record_id")}
-    results = []
-    for index, source in enumerate(batch):
-        output = parsed_by_id.get(source["record_id"], parsed[index] if index < len(parsed) else {})
-        if not output:
-            results.append(_screen_single_record(user_id, prompt_text, source, csv_headers, normalized_dims, temperature))
-            continue
-        results.append(_coerce_output(output, source, normalized_dims))
-    return results
-
+    expected_ids = [str(source["record_id"]).strip() for source in batch]
+    returned_ids = [str(item.get("record_id") or "").strip() for item in parsed]
+    exact_unique_match = (
+        len(parsed) == len(batch)
+        and all(expected_ids)
+        and all(returned_ids)
+        and len(set(expected_ids)) == len(expected_ids)
+        and len(set(returned_ids)) == len(returned_ids)
+        and set(returned_ids) == set(expected_ids)
+    )
+    if not exact_unique_match:
+        return [
+            _screen_single_record(user_id, prompt_text, source, csv_headers, normalized_dims, temperature)
+            for source in batch
+        ]
+    parsed_by_id = {str(item["record_id"]).strip(): item for item in parsed}
+    return [_coerce_output(parsed_by_id[str(source["record_id"]).strip()], source, normalized_dims) for source in batch]
 
 def run_screening(
     project_id: int,
@@ -498,13 +508,49 @@ def run_screening(
     progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     normalized_dims = normalize_dimensions(dimensions)
-    config = {"batch_size": batch_size, "rate_limit_per_min": rate_limit_per_min, "temperature": temperature, "dimensions": normalized_dims}
+    source_row = db.fetch_one(
+        "SELECT * FROM data_files WHERE id = ? AND project_id = ? AND user_id = ?",
+        (data_file_id, project_id, user_id),
+    )
+    source_filename = source_row["filename"] if source_row else f"screening_{data_file_id}.csv"
+    prompt_row = (
+        db.fetch_one(
+            "SELECT id, criteria_snapshot_id FROM prompt_versions WHERE id = ? AND project_id = ? AND user_id = ?",
+            (prompt_version_id, project_id, user_id),
+        )
+        if prompt_version_id
+        else None
+    )
+    api_config = get_active_api_config(user_id) or {}
+    started_at = utc_now_iso()
+    config = {
+        "output_schema_version": 2,
+        "source": {
+            "data_file_id": data_file_id,
+            "filename": source_filename,
+            "row_count": int(len(df)),
+        },
+        "prompt_version_id": int(prompt_row["id"]) if prompt_row else None,
+        "criteria_snapshot_id": int(prompt_row["criteria_snapshot_id"]) if prompt_row and prompt_row["criteria_snapshot_id"] else None,
+        "api": {
+            "api_config_id": int(api_config["id"]) if api_config.get("id") else None,
+            "provider": api_config.get("provider_name", ""),
+            "model": api_config.get("model_name", ""),
+        },
+        "parameters": {
+            "batch_size": int(batch_size),
+            "rate_limit_per_min": int(rate_limit_per_min),
+            "temperature": float(temperature),
+        },
+        "dimensions": normalized_dims,
+        "started_at": started_at,
+    }
     run_id = db.execute(
         """
         INSERT INTO screening_runs (project_id, user_id, data_file_id, prompt_version_id, config_json, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
         """,
-        (project_id, user_id, data_file_id, prompt_version_id, json_dumps(config), utc_now_iso(), utc_now_iso()),
+        (project_id, user_id, data_file_id, prompt_version_id, json_dumps(config), started_at, started_at),
     )
     results: list[dict[str, Any]] = []
     delay = 60 / rate_limit_per_min if rate_limit_per_min > 0 else 0
@@ -512,8 +558,14 @@ def run_screening(
 
     try:
         records = [
-            {"row_index": int(row_index), "record_id": str(row.get("Record-id", "") or ""), "title": str(row.get("Title", "") or ""), "abstract": str(row.get("Abstract", "") or "")}
-            for row_index, row in df.iterrows()
+            {
+                "row_index": row_index,
+                "record_key": make_record_key(data_file_id, row_index),
+                "record_id": str(row.get("Record-id", "") or ""),
+                "title": str(row.get("Title", "") or ""),
+                "abstract": str(row.get("Abstract", "") or ""),
+            }
+            for row_index, row in enumerate(df.to_dict(orient="records"))
         ]
         total = len(records)
         if progress_callback:
@@ -536,34 +588,63 @@ def run_screening(
     include_count = sum(1 for item in results if item["decision"] == "include")
     exclude_count = sum(1 for item in results if item["decision"] == "exclude")
     maybe_count = sum(1 for item in results if item["decision"] == "maybe")
-
-    export_rows = []
-    for item in results:
-        export_rows.append({"record_id": item["record_id"], "title": item["title"], "decision": item["decision"], "confidence": item["confidence"], **item["dimensions"], "primary_reason_code": item["primary_reason_code"], "rationale": item["rationale"]})
-
+    export_rows = [
+        {
+            "record_key": item["record_key"],
+            "record_id": item["record_id"],
+            "title": item["title"],
+            "decision": item["decision"],
+            "confidence": item["confidence"],
+            **item["dimensions"],
+            "primary_reason_code": item["primary_reason_code"],
+            "rationale": item["rationale"],
+        }
+        for item in results
+    ]
     export_df = pd.DataFrame(export_rows)
-    source_row = db.fetch_one("SELECT filename FROM data_files WHERE id = ? AND project_id = ? AND user_id = ?", (data_file_id, project_id, user_id))
-    source_filename = source_row["filename"] if source_row else f"screening_{run_id}.csv"
-    export_path = source_export_path(user_id, project_id, source_filename, "\u7b5b\u9009")
-    save_export_dataframe(export_df, export_path)
+    export_path = source_export_path(user_id, project_id, source_filename, f"screening-run-{run_id}")
 
-    db.executemany(
-        """
-        INSERT INTO screening_results (screening_run_id, row_index, record_id, title, decision, confidence, primary_reason_code, rationale, dimensions_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        [(run_id, item["row_index"], item["record_id"], item["title"], item["decision"], item["confidence"], item["primary_reason_code"], item["rationale"], json_dumps(item["dimensions"])) for item in results],
-    )
-    db.execute(
-        """
-        UPDATE screening_runs
-        SET status = 'completed', total_records = ?, include_count = ?, exclude_count = ?, maybe_count = ?, export_path = ?, updated_at = ?
-        WHERE id = ?
-        """,
-        (len(results), include_count, exclude_count, maybe_count, str(export_path), utc_now_iso(), run_id),
-    )
+    try:
+        save_export_dataframe(export_df, export_path)
+        with db.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO screening_results (
+                    screening_run_id, row_index, record_key, record_id, title, decision,
+                    confidence, primary_reason_code, rationale, dimensions_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        run_id,
+                        item["row_index"],
+                        item["record_key"],
+                        item["record_id"],
+                        item["title"],
+                        item["decision"],
+                        item["confidence"],
+                        item["primary_reason_code"],
+                        item["rationale"],
+                        json_dumps(item["dimensions"]),
+                    )
+                    for item in results
+                ],
+            )
+            conn.execute(
+                """
+                UPDATE screening_runs
+                SET status = 'completed', total_records = ?, include_count = ?, exclude_count = ?,
+                    maybe_count = ?, export_path = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (len(results), include_count, exclude_count, maybe_count, str(export_path), utc_now_iso(), run_id),
+            )
+    except Exception:
+        unlink_managed_file(export_path)
+        db.execute("UPDATE screening_runs SET status = 'failed', updated_at = ? WHERE id = ?", (utc_now_iso(), run_id))
+        raise
     return {"run_id": run_id, "results_df": export_df}
-
 
 def get_existing_screening_runs_for_file(project_id: int, user_id: int, data_file_id: int) -> list[dict[str, Any]]:
     rows = db.fetch_all(
@@ -578,15 +659,25 @@ def get_existing_screening_runs_for_file(project_id: int, user_id: int, data_fil
 
 
 def delete_screening_run(project_id: int, user_id: int, run_id: int) -> None:
-    row = db.fetch_one("SELECT * FROM screening_runs WHERE id = ? AND project_id = ? AND user_id = ?", (run_id, project_id, user_id))
+    row = db.fetch_one(
+        "SELECT * FROM screening_runs WHERE id = ? AND project_id = ? AND user_id = ?",
+        (run_id, project_id, user_id),
+    )
     if not row:
         return
+    if db.fetch_one("SELECT id FROM human_review_runs WHERE screening_run_id = ? LIMIT 1", (run_id,)):
+        raise ScreeningRunInUseError("A human review batch depends on this screening run.")
     export_path = row["export_path"]
     with db.connect() as conn:
-        conn.execute("UPDATE topic_runs SET screening_run_id = NULL WHERE screening_run_id = ? AND project_id = ? AND user_id = ?", (run_id, project_id, user_id))
-        conn.execute("DELETE FROM screening_runs WHERE id = ? AND project_id = ? AND user_id = ?", (run_id, project_id, user_id))
+        conn.execute(
+            "UPDATE topic_runs SET screening_run_id = NULL WHERE screening_run_id = ? AND project_id = ? AND user_id = ?",
+            (run_id, project_id, user_id),
+        )
+        conn.execute(
+            "DELETE FROM screening_runs WHERE id = ? AND project_id = ? AND user_id = ?",
+            (run_id, project_id, user_id),
+        )
     unlink_managed_file(export_path)
-
 
 def list_screening_runs(project_id: int, user_id: int) -> list[dict[str, Any]]:
     return [dict(row) for row in db.fetch_all("SELECT * FROM screening_runs WHERE project_id = ? AND user_id = ? ORDER BY created_at DESC", (project_id, user_id))]
@@ -597,5 +688,16 @@ def get_screening_results(run_id: int) -> pd.DataFrame:
     formatted: list[dict[str, Any]] = []
     for row in rows:
         dimensions = json_loads(row["dimensions_json"], {})
-        formatted.append({"record_id": row["record_id"], "title": row["title"], "decision": row["decision"], "confidence": row["confidence"], **dimensions, "primary_reason_code": row["primary_reason_code"], "rationale": row["rationale"]})
+        formatted.append(
+            {
+                "record_key": row["record_key"],
+                "record_id": row["record_id"],
+                "title": row["title"],
+                "decision": row["decision"],
+                "confidence": row["confidence"],
+                **dimensions,
+                "primary_reason_code": row["primary_reason_code"],
+                "rationale": row["rationale"],
+            }
+        )
     return pd.DataFrame(formatted)

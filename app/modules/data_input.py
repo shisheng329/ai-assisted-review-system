@@ -10,6 +10,7 @@ from app.services.i18n import t
 from app.services.llm import get_active_api_config
 from app.services.screening import get_active_prompt_version
 from app.services.storage import (
+    DataFileInUseError,
     ManagedFileMissingError,
     delete_data_file,
     get_active_data_file,
@@ -83,13 +84,22 @@ def _render_files(project_id: int, user_id: int) -> None:
     result_counts = get_data_file_result_counts(project_id, user_id)
 
     pending_delete_id = ss.get(ss.PENDING_DELETE_DATA_FILE_ID)
+
+    def delete_pending_file() -> bool:
+        try:
+            delete_data_file(project_id, user_id, int(pending_delete_id))
+        except DataFileInUseError:
+            st.error(t("data_file_review_dependency_delete_blocked"))
+            return False
+        return True
+
     if pending_delete_id:
         ui.confirm_dialog(
             t("confirm_delete_title"),
             t("delete_data_file_confirm"),
             t("confirm_delete"),
             t("cancel"),
-            lambda: delete_data_file(project_id, user_id, int(pending_delete_id)),
+            delete_pending_file,
             ss.PENDING_DELETE_DATA_FILE_ID,
         )
 

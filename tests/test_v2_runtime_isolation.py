@@ -36,7 +36,7 @@ def test_v2_schema_migration_is_idempotent(monkeypatch, tmp_path: Path) -> None:
 
     with sqlite3.connect(database) as conn:
         versions = conn.execute("SELECT version FROM schema_versions ORDER BY version").fetchall()
-        assert versions == [(1,), (2,)]
+        assert versions == [(1,), (2,), (3,)]
         tables = {
             row[0]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()

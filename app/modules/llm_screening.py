@@ -17,6 +17,7 @@ from app.services.screening import (
     create_bilingual_review,
     delete_criteria_snapshot,
     delete_prompt_version,
+    ScreeningRunInUseError,
     delete_screening_run,
     expand_criteria_with_ai,
     get_active_prompt_version,
@@ -850,13 +851,22 @@ def _render_results(prefix: str, project_id: int, user_id: int, disabled: bool =
         st.info(t("no_data"))
 
     pending_delete_id = st.session_state.get(f"{prefix}_pending_delete_screening_run_id")
+
+    def delete_pending_run() -> bool:
+        try:
+            delete_screening_run(project_id, user_id, int(pending_delete_id))
+        except ScreeningRunInUseError:
+            st.error(t("screening_review_dependency_delete_blocked"))
+            return False
+        return True
+
     if pending_delete_id and not disabled:
         ui.confirm_dialog(
             t("confirm_delete_title"),
             t("delete_screening_result_confirm"),
             t("confirm_delete"),
             t("cancel"),
-            lambda: delete_screening_run(project_id, user_id, int(pending_delete_id)),
+            delete_pending_run,
             f"{prefix}_pending_delete_screening_run_id",
         )
     if st.button(

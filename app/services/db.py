@@ -6,11 +6,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
 
+from .records import make_record_key
 from .runtime import default_database_path
 from .utils import ensure_dir
 
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 def db_path() -> Path:
@@ -110,6 +111,27 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+def _migrate_v3_record_keys(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT screening_results.id, screening_results.row_index, screening_runs.data_file_id
+        FROM screening_results
+        JOIN screening_runs ON screening_runs.id = screening_results.screening_run_id
+        WHERE screening_results.record_key IS NULL OR screening_results.record_key = ''
+        """
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE screening_results SET record_key = ? WHERE id = ?",
+            (make_record_key(int(row["data_file_id"]), int(row["row_index"])), int(row["id"])),
+        )
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_results_run_record_key
+        ON screening_results(screening_run_id, record_key)
+        """
+    )
+
 def _apply_versioned_migrations(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -133,6 +155,17 @@ def _apply_versioned_migrations(conn: sqlite3.Connection) -> None:
             raise
         else:
             conn.execute("RELEASE SAVEPOINT migrate_v2")
+    if _schema_version(conn) < 3:
+        conn.execute("SAVEPOINT migrate_v3")
+        try:
+            _migrate_v3_record_keys(conn)
+            _record_schema_version(conn, 3, "Immutable screening record keys")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT migrate_v3")
+            conn.execute("RELEASE SAVEPOINT migrate_v3")
+            raise
+        else:
+            conn.execute("RELEASE SAVEPOINT migrate_v3")
 
 
 @contextmanager
