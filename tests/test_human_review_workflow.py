@@ -126,3 +126,38 @@ def test_human_review_enforces_ownership(monkeypatch, tmp_path) -> None:
     review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
     with pytest.raises(review.HumanReviewNotFoundError):
         review.get_blind_review_records(review_run_id, project_id, other_user_id)
+
+def test_ai_human_comparison_is_hidden_until_completion(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
+    with pytest.raises(review.HumanReviewLockedError):
+        review.get_ai_human_comparison(review_run_id, project_id, user_id)
+
+
+def test_ai_human_comparison_classification(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
+    records = review.get_blind_review_records(review_run_id, project_id, user_id)
+    human_decisions = ["include", "include", "exclude"]
+    for record, decision in zip(records, human_decisions, strict=True):
+        review.save_human_review(
+            review_run_id,
+            project_id,
+            user_id,
+            record["record_key"],
+            decision,
+            exclusion_reason="Out of scope" if decision == "exclude" else "",
+        )
+    review.complete_human_review_run(review_run_id, project_id, user_id)
+    rows = review.get_ai_human_comparison(review_run_id, project_id, user_id)
+    assert [row["comparison_status"] for row in rows] == ["agreement", "hard_conflict", "soft_conflict"]
+    assert rows[0]["ai_rationale"] == "AI rationale 0"
+    assert rows[1]["human_decision"] == "include"
+    assert review.summarize_ai_human_comparison(rows) == {
+        "agreement": 1,
+        "hard_conflict": 1,
+        "soft_conflict": 1,
+        "pending": 0,
+    }

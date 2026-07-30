@@ -287,3 +287,64 @@ def complete_human_review_run(human_review_run_id: int, project_id: int, user_id
             """,
             (now, now, human_review_run_id),
         )
+
+def classify_comparison(ai_decision: str | None, human_decision: str | None) -> str:
+    ai_value = str(ai_decision or "").strip().lower()
+    human_value = str(human_decision or "").strip().lower()
+    if not human_value:
+        return "pending"
+    if ai_value == human_value:
+        return "agreement"
+    if {ai_value, human_value} == {"include", "exclude"}:
+        return "hard_conflict"
+    if "maybe" in {ai_value, human_value}:
+        return "soft_conflict"
+    return "pending"
+
+
+def get_ai_human_comparison(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    run = _owned_review_run(human_review_run_id, project_id, user_id)
+    if run["status"] != "completed":
+        raise HumanReviewLockedError("AI comparison remains hidden until human review is complete.")
+    rows = db.fetch_all(
+        """
+        SELECT screening_results.record_key, screening_results.row_index,
+               screening_results.record_id, screening_results.title,
+               screening_results.decision AS ai_decision,
+               screening_results.confidence AS ai_confidence,
+               screening_results.primary_reason_code AS ai_reason_code,
+               screening_results.rationale AS ai_rationale,
+               screening_results.dimensions_json AS ai_dimensions_json,
+               human_reviews.decision AS human_decision,
+               human_reviews.exclusion_reason AS human_exclusion_reason,
+               human_reviews.tags_json AS human_tags_json,
+               human_reviews.comment AS human_comment
+        FROM screening_results
+        LEFT JOIN human_reviews
+          ON human_reviews.human_review_run_id = ?
+         AND human_reviews.record_key = screening_results.record_key
+        WHERE screening_results.screening_run_id = ?
+        ORDER BY screening_results.row_index
+        """,
+        (human_review_run_id, int(run["screening_run_id"])),
+    )
+    comparison: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["ai_dimensions"] = json_loads(item.pop("ai_dimensions_json"), {})
+        item["human_tags"] = json_loads(item.pop("human_tags_json"), [])
+        item["comparison_status"] = classify_comparison(item["ai_decision"], item["human_decision"])
+        comparison.append(item)
+    return comparison
+
+
+def summarize_ai_human_comparison(rows: list[dict[str, Any]]) -> dict[str, int]:
+    summary = {"agreement": 0, "hard_conflict": 0, "soft_conflict": 0, "pending": 0}
+    for row in rows:
+        status = str(row.get("comparison_status") or "pending")
+        summary[status if status in summary else "pending"] += 1
+    return summary

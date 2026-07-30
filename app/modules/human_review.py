@@ -11,12 +11,14 @@ from app.services.human_review import (
     HumanReviewLockedError,
     complete_human_review_run,
     create_human_review_run,
+    get_ai_human_comparison,
     get_blind_review_records,
     get_human_review_run,
     get_human_reviews,
     list_completed_screening_runs,
     list_human_review_runs,
     save_human_review,
+    summarize_ai_human_comparison,
     update_review_position,
 )
 from app.services.i18n import t
@@ -204,6 +206,40 @@ def _render_blind_record(
         st.rerun()
 
 
+def _render_ai_human_comparison(run_id: int, project_id: int, user_id: int) -> None:
+    rows = get_ai_human_comparison(run_id, project_id, user_id)
+    summary = summarize_ai_human_comparison(rows)
+    metric_columns = st.columns(4)
+    for column, status in zip(
+        metric_columns,
+        ("agreement", "hard_conflict", "soft_conflict", "pending"),
+        strict=True,
+    ):
+        column.metric(t(f"comparison_{status}"), summary[status])
+    display_rows = [
+        {
+            t("record_id"): row["record_id"],
+            t("title"): row["title"],
+            t("ai_decision"): row["ai_decision"],
+            t("human_decision"): row["human_decision"],
+            t("comparison_status"): t(f"comparison_{row['comparison_status']}"),
+            t("ai_confidence"): row["ai_confidence"],
+            t("ai_reason"): row["ai_reason_code"],
+            t("human_exclusion_reason"): row["human_exclusion_reason"],
+        }
+        for row in rows
+    ]
+    st.dataframe(display_rows, use_container_width=True, hide_index=True, height=360)
+    selected_keys = [
+        row["record_key"]
+        for row in rows
+        if row["comparison_status"] in {"hard_conflict", "soft_conflict"}
+    ]
+    if selected_keys:
+        st.caption(t("comparison_conflict_hint").format(count=len(selected_keys)))
+    else:
+        st.success(t("comparison_no_conflicts"))
+
 def render_human_review(project_id: int, user_id: int) -> None:
     st.info(t("human_review_blind_notice"))
     completed_runs = list_completed_screening_runs(project_id, user_id)
@@ -250,6 +286,7 @@ def render_human_review(project_id: int, user_id: int) -> None:
     if run["status"] == "completed":
         st.success(t("human_review_completed_locked"))
         st.caption(t("human_review_completed_compare_hint"))
+        _render_ai_human_comparison(int(selected_id), project_id, user_id)
         return
     _render_blind_record(run, project_id, user_id, records, reviews)
     refreshed = get_human_review_run(int(selected_id), project_id, user_id)

@@ -1066,3 +1066,39 @@ MESSAGES["en"].update(
         "final_results_not_available_hint": "Final results will be computed deterministically from agreement and adjudication.",
     }
 )
+MESSAGES["zh-CN"].update(
+    {
+        "comparison_agreement": "决定一致",
+        "comparison_hard_conflict": "硬冲突",
+        "comparison_soft_conflict": "软冲突",
+        "comparison_pending": "未审核",
+        "record_id": "题录 ID",
+        "title": "标题",
+        "ai_decision": "AI 决定",
+        "human_decision": "人工决定",
+        "comparison_status": "对比状态",
+        "ai_confidence": "AI 置信等级",
+        "ai_reason": "AI 主要原因",
+        "human_exclusion_reason": "人工排除原因",
+        "comparison_conflict_hint": "共有 {count} 条分歧记录需要进入裁决。",
+        "comparison_no_conflicts": "AI 与人工决定没有分歧。",
+    }
+)
+MESSAGES["en"].update(
+    {
+        "comparison_agreement": "Agreement",
+        "comparison_hard_conflict": "Hard conflict",
+        "comparison_soft_conflict": "Soft conflict",
+        "comparison_pending": "Pending",
+        "record_id": "Record ID",
+        "title": "Title",
+        "ai_decision": "AI decision",
+        "human_decision": "Human decision",
+        "comparison_status": "Comparison status",
+        "ai_confidence": "AI confidence",
+        "ai_reason": "AI primary reason",
+        "human_exclusion_reason": "Human exclusion reason",
+        "comparison_conflict_hint": "{count} conflict records require adjudication.",
+        "comparison_no_conflicts": "There are no AI-human decision conflicts.",
+    }
+)
