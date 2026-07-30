@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from . import db
-from .storage import load_project_dataframe
-from .utils import json_dumps, json_loads, utc_now_iso
+from .storage import load_project_dataframe, project_exports_root
+from .utils import json_dumps, json_loads, safe_filename, utc_now_iso
 
 
 VALID_DECISIONS = {"include", "maybe", "exclude"}
@@ -431,3 +434,111 @@ def save_adjudication(
             now,
         ),
     )
+
+def get_title_abstract_final_results(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    run = _owned_review_run(human_review_run_id, project_id, user_id)
+    if run["status"] != "completed":
+        raise HumanReviewLockedError("Final results are available only after human review is complete.")
+    comparison = get_ai_human_comparison(human_review_run_id, project_id, user_id)
+    adjudications = get_adjudications(human_review_run_id, project_id, user_id)
+    source_records = {
+        str(row["record_key"]): row
+        for row in get_blind_review_records(human_review_run_id, project_id, user_id)
+    }
+    final_rows: list[dict[str, Any]] = []
+    for row in comparison:
+        record_key = str(row["record_key"])
+        source = source_records.get(record_key, {})
+        adjudication = adjudications.get(record_key)
+        human_decision = str(row.get("human_decision") or "").strip().lower()
+        if not human_decision:
+            final_decision = None
+            final_exclusion_reason = ""
+            resolution_status = "unreviewed"
+        elif row["comparison_status"] == "agreement":
+            final_decision = human_decision
+            final_exclusion_reason = str(row.get("human_exclusion_reason") or "")
+            resolution_status = "resolved_by_agreement"
+        elif adjudication:
+            final_decision = str(adjudication["decision"])
+            final_exclusion_reason = str(adjudication.get("exclusion_reason") or "")
+            resolution_status = "resolved_by_adjudication"
+        else:
+            final_decision = None
+            final_exclusion_reason = ""
+            resolution_status = "pending_adjudication"
+        final_rows.append(
+            {
+                "human_review_run_id": human_review_run_id,
+                "screening_run_id": int(run["screening_run_id"]),
+                "record_key": record_key,
+                "row_index": int(row["row_index"]),
+                "record_id": row["record_id"],
+                "title": row["title"],
+                "abstract": source.get("abstract", ""),
+                "author": source.get("author", ""),
+                "publication_year": source.get("publication_year", ""),
+                "journal": source.get("journal", ""),
+                "item_type": source.get("item_type", ""),
+                "ai_decision": row["ai_decision"],
+                "ai_confidence": row["ai_confidence"],
+                "ai_reason_code": row["ai_reason_code"],
+                "ai_rationale": row["ai_rationale"],
+                "ai_dimensions": row["ai_dimensions"],
+                "human_decision": row["human_decision"],
+                "human_exclusion_reason": row["human_exclusion_reason"],
+                "human_tags": row["human_tags"],
+                "human_comment": row["human_comment"],
+                "comparison_status": row["comparison_status"],
+                "adjudication_decision": adjudication.get("decision") if adjudication else None,
+                "adjudication_exclusion_reason": adjudication.get("exclusion_reason") if adjudication else "",
+                "adjudication_rationale": adjudication.get("rationale") if adjudication else "",
+                "final_decision": final_decision,
+                "final_exclusion_reason": final_exclusion_reason,
+                "resolution_status": resolution_status,
+            }
+        )
+    return final_rows
+
+
+def _serializable_export_frame(rows: list[dict[str, Any]], columns: list[str]) -> pd.DataFrame:
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    frame = frame.reindex(columns=columns)
+    for column in frame.columns:
+        frame[column] = frame[column].map(
+            lambda value: json_dumps(value) if isinstance(value, (dict, list)) else value
+        )
+    return frame
+
+
+def export_title_abstract_results(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+) -> dict[str, Path]:
+    run = _owned_review_run(human_review_run_id, project_id, user_id)
+    rows = get_title_abstract_final_results(human_review_run_id, project_id, user_id)
+    source = db.fetch_one("SELECT filename FROM data_files WHERE id = ?", (int(run["data_file_id"]),))
+    source_stem = safe_filename(Path(source["filename"] if source else "screening").stem)
+    export_root = project_exports_root(user_id, project_id)
+    final_path = export_root / f"{source_stem}-title-abstract-final-{human_review_run_id}.csv"
+    audit_path = export_root / f"{source_stem}-title-abstract-audit-{human_review_run_id}.csv"
+    final_columns = [
+        "record_key", "row_index", "record_id", "title", "abstract", "author",
+        "publication_year", "journal", "item_type", "final_decision",
+        "final_exclusion_reason", "resolution_status",
+    ]
+    audit_columns = list(rows[0]) if rows else [
+        "human_review_run_id", "screening_run_id", *final_columns,
+        "ai_decision", "human_decision", "comparison_status",
+        "adjudication_decision", "adjudication_rationale",
+    ]
+    _serializable_export_frame(rows, final_columns).to_csv(final_path, index=False, encoding="utf-8-sig")
+    _serializable_export_frame(rows, audit_columns).to_csv(audit_path, index=False, encoding="utf-8-sig")
+    return {"final": final_path, "audit": audit_path}

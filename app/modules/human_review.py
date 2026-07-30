@@ -11,12 +11,14 @@ from app.services.human_review import (
     HumanReviewLockedError,
     complete_human_review_run,
     create_human_review_run,
+    export_title_abstract_results,
     get_adjudications,
     get_ai_human_comparison,
     get_blind_review_records,
     get_human_review_run,
     get_human_reviews,
     get_conflicts_for_adjudication,
+    get_title_abstract_final_results,
     list_completed_screening_runs,
     list_human_review_runs,
     save_adjudication,
@@ -407,4 +409,69 @@ def render_adjudication(project_id: int, user_id: int) -> None:
 
 
 def render_final_results(project_id: int, user_id: int) -> None:
-    ui.empty_state(t("final_results_not_available"), t("final_results_not_available_hint"))
+    runs = [run for run in list_human_review_runs(project_id, user_id) if run["status"] == "completed"]
+    if not runs:
+        ui.empty_state(t("no_completed_human_review"), t("no_completed_human_review_hint"))
+        return
+    run_map = {int(run["id"]): run for run in runs}
+    selected_id = st.selectbox(
+        t("select_human_review_for_final"),
+        list(run_map),
+        format_func=lambda item_id: _review_label(run_map[item_id]),
+        key=f"final_review_run_{project_id}",
+    )
+    rows = get_title_abstract_final_results(int(selected_id), project_id, user_id)
+    counts = {"include": 0, "maybe": 0, "exclude": 0, "pending": 0}
+    for row in rows:
+        decision = str(row.get("final_decision") or "pending")
+        counts[decision if decision in counts else "pending"] += 1
+    metric_columns = st.columns(4)
+    for column, decision in zip(metric_columns, ("include", "maybe", "exclude", "pending"), strict=True):
+        column.metric(t(f"final_{decision}"), counts[decision])
+    pending = [row for row in rows if not row.get("final_decision")]
+    if pending:
+        st.warning(t("final_pending_hint").format(count=len(pending)))
+    else:
+        st.success(t("final_all_resolved"))
+    display_rows = [
+        {
+            t("record_id"): row["record_id"],
+            t("title"): row["title"],
+            t("final_decision"): row["final_decision"] or "",
+            t("resolution_status"): t("resolution_" + row["resolution_status"]),
+            t("final_exclusion_reason"): row["final_exclusion_reason"],
+        }
+        for row in rows
+    ]
+    st.dataframe(display_rows, use_container_width=True, hide_index=True, height=420)
+
+    export_key = f"final_export_paths_{selected_id}"
+    if st.button(t("generate_final_exports"), use_container_width=True, key=f"generate_final_{selected_id}"):
+        try:
+            paths = export_title_abstract_results(int(selected_id), project_id, user_id)
+            st.session_state[export_key] = {key: str(path) for key, path in paths.items()}
+            st.success(t("final_exports_ready"))
+        except Exception:
+            logger.exception("Exporting final title-abstract results failed")
+            st.error(t("final_export_failed"))
+    export_paths = st.session_state.get(export_key, {})
+    if export_paths:
+        download_columns = st.columns(2)
+        for column, kind, label_key in (
+            (download_columns[0], "final", "download_final_results"),
+            (download_columns[1], "audit", "download_audit_log"),
+        ):
+            path = export_paths.get(kind)
+            if path:
+                try:
+                    with open(path, "rb") as handle:
+                        column.download_button(
+                            t(label_key),
+                            data=handle.read(),
+                            file_name=path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1],
+                            mime="text/csv",
+                            use_container_width=True,
+                            key=f"download_{kind}_{selected_id}",
+                        )
+                except OSError:
+                    column.warning(t("managed_file_missing"))

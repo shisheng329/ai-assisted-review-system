@@ -1136,3 +1136,49 @@ MESSAGES["en"].update(
         "adjudication_save_failed": "Adjudication could not be saved.",
     }
 )
+MESSAGES["zh-CN"].update(
+    {
+        "select_human_review_for_final": "选择人工审核批次",
+        "final_include": "最终纳入",
+        "final_maybe": "最终待定",
+        "final_exclude": "最终排除",
+        "final_pending": "待裁决",
+        "final_pending_hint": "仍有 {count} 条分歧尚未裁决，最终决定保持为空。",
+        "final_all_resolved": "所有题名摘要记录均已形成最终决定。",
+        "final_decision": "最终决定",
+        "resolution_status": "解决状态",
+        "final_exclusion_reason": "最终排除原因",
+        "resolution_resolved_by_agreement": "人工与 AI 一致",
+        "resolution_resolved_by_adjudication": "经裁决解决",
+        "resolution_pending_adjudication": "等待裁决",
+        "resolution_unreviewed": "未人工审核",
+        "generate_final_exports": "生成最终结果与审计导出",
+        "final_exports_ready": "最终结果和完整审计文件已生成。",
+        "final_export_failed": "最终结果导出失败。",
+        "download_final_results": "下载题名摘要最终结果",
+        "download_audit_log": "下载完整审计记录",
+    }
+)
+MESSAGES["en"].update(
+    {
+        "select_human_review_for_final": "Select human review batch",
+        "final_include": "Final Include",
+        "final_maybe": "Final Maybe",
+        "final_exclude": "Final Exclude",
+        "final_pending": "Pending adjudication",
+        "final_pending_hint": "{count} conflicts remain unadjudicated, so their final decisions remain blank.",
+        "final_all_resolved": "Every title-abstract record has a final decision.",
+        "final_decision": "Final decision",
+        "resolution_status": "Resolution status",
+        "final_exclusion_reason": "Final exclusion reason",
+        "resolution_resolved_by_agreement": "Resolved by agreement",
+        "resolution_resolved_by_adjudication": "Resolved by adjudication",
+        "resolution_pending_adjudication": "Pending adjudication",
+        "resolution_unreviewed": "Unreviewed",
+        "generate_final_exports": "Generate final and audit exports",
+        "final_exports_ready": "Final results and complete audit files are ready.",
+        "final_export_failed": "Final result export failed.",
+        "download_final_results": "Download title-abstract final results",
+        "download_audit_log": "Download complete audit log",
+    }
+)

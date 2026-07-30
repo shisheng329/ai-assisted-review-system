@@ -217,3 +217,49 @@ def test_adjudication_only_accepts_conflicts_and_is_immutable(monkeypatch, tmp_p
         review.save_adjudication(
             review_run_id, project_id, user_id, records[1]["record_key"], "include", "Changed mind"
         )
+
+def test_final_results_are_deterministic_and_exports_are_separate(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    review_run_id, records = _complete_review_with_conflicts(
+        review, project_id, user_id, screening_run_id
+    )
+    review.save_adjudication(
+        review_run_id,
+        project_id,
+        user_id,
+        records[1]["record_key"],
+        "exclude",
+        "The population is outside scope.",
+        "Wrong population",
+    )
+    partial = review.get_title_abstract_final_results(review_run_id, project_id, user_id)
+    assert [row["resolution_status"] for row in partial] == [
+        "resolved_by_agreement",
+        "resolved_by_adjudication",
+        "pending_adjudication",
+    ]
+    assert [row["final_decision"] for row in partial] == ["include", "exclude", None]
+    assert partial[1]["final_exclusion_reason"] == "Wrong population"
+
+    review.save_adjudication(
+        review_run_id,
+        project_id,
+        user_id,
+        records[2]["record_key"],
+        "maybe",
+        "The abstract does not resolve eligibility.",
+    )
+    complete = review.get_title_abstract_final_results(review_run_id, project_id, user_id)
+    assert complete[2]["resolution_status"] == "resolved_by_adjudication"
+    assert complete[2]["final_decision"] == "maybe"
+
+    paths = review.export_title_abstract_results(review_run_id, project_id, user_id)
+    assert paths["final"].exists()
+    assert paths["audit"].exists()
+    assert paths["final"] != paths["audit"]
+    final_frame = pd.read_csv(paths["final"])
+    audit_frame = pd.read_csv(paths["audit"])
+    assert "final_decision" in final_frame.columns
+    assert "ai_rationale" not in final_frame.columns
+    assert {"ai_rationale", "human_comment", "adjudication_rationale"}.issubset(audit_frame.columns)
