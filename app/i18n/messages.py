@@ -1182,3 +1182,37 @@ MESSAGES["en"].update(
         "download_audit_log": "Download complete audit log",
     }
 )
+MESSAGES["zh-CN"].update(
+    {
+        "title_abstract_final_results": "题名摘要最终结果",
+        "ai_prescreening_results": "AI 预筛选结果",
+        "no_final_review_results": "暂无可用于聚类的题名摘要最终结果",
+        "no_final_review_results_hint": "请先完成盲态人工审核；存在分歧时还需完成裁决。",
+        "select_final_review_source": "选择题名摘要最终结果批次",
+        "topic_inclusion_scope": "聚类纳入范围",
+        "include_only": "仅 Include",
+        "include_and_maybe": "Include + Maybe",
+        "final_topic_exploratory_notice": "题名摘要最终结果用于探索性主题分析；请结合研究设计解释结果。",
+        "ai_topic_incomplete_review_notice": "当前来源仅为 AI 预筛选结果，尚未完成完整人工审核闭环。",
+        "independent_topic_formal_notice": "独立上传数据集用于正式主题分析，不进入筛选或人工审核流程。",
+        "topic_source_record_count": "当前聚类来源包含 {count} 条记录。",
+        "no_eligible_final_records": "当前范围内没有已解决且可用于聚类的记录。",
+    }
+)
+MESSAGES["en"].update(
+    {
+        "title_abstract_final_results": "Title-abstract final results",
+        "ai_prescreening_results": "AI pre-screening results",
+        "no_final_review_results": "No title-abstract final results are available for clustering",
+        "no_final_review_results_hint": "Complete blind human review and adjudicate any conflicts first.",
+        "select_final_review_source": "Select title-abstract final result batch",
+        "topic_inclusion_scope": "Records included in clustering",
+        "include_only": "Include only",
+        "include_and_maybe": "Include + Maybe",
+        "final_topic_exploratory_notice": "Title-abstract final results support exploratory topic analysis; interpret them in the context of the review design.",
+        "ai_topic_incomplete_review_notice": "This source contains AI pre-screening results only and has not completed the full human-review workflow.",
+        "independent_topic_formal_notice": "An independently uploaded dataset is treated as formal topic-analysis input and does not enter screening or human review.",
+        "topic_source_record_count": "The current clustering source contains {count} records.",
+        "no_eligible_final_records": "No resolved records in the selected scope are available for clustering.",
+    }
+)

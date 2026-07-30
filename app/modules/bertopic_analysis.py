@@ -25,6 +25,11 @@ from app.services.bertopic_service import (
     save_topic_explanation,
     save_topic_names,
 )
+from app.services.human_review import (
+    get_human_review_run,
+    get_title_abstract_final_results,
+    list_human_review_runs,
+)
 from app.services.i18n import current_language, t
 from app.services.llm import get_active_api_config
 from app.services.screening import list_screening_runs
@@ -148,7 +153,9 @@ def _format_created_at(value: object) -> str:
 
 def _format_topic_run_label(item: dict[str, Any]) -> str:
     filename = item.get("data_filename") or t("unknown_data_source")
-    if item.get("screening_run_id"):
+    if item.get("human_review_run_id"):
+        source = f"{t('human_review_batch')} #{item['human_review_run_id']}"
+    elif item.get("screening_run_id"):
         source = f"{t('screening_run_short')} #{item['screening_run_id']}"
     elif item.get("source_type") == "upload":
         source = t("direct_topic_source")
@@ -461,6 +468,7 @@ def _run_pending_topic_task(
     source_mode: str,
     data_file_id: int | None,
     screening_run_id: int | None,
+    human_review_run_id: int | None = None,
 ) -> None:
     pending = st.session_state.get(f"{prefix}_pending_topic_task")
     if not isinstance(pending, dict) or pending.get("phase") != "run":
@@ -490,10 +498,15 @@ def _run_pending_topic_task(
                 project_id,
                 user_id,
                 working_df,
-                "screening" if source_mode == "inherit_screening_results" else "upload",
+                {
+                    "title_abstract_final_results": "human_final",
+                    "inherit_screening_results": "screening",
+                    "upload_new_dataset": "upload",
+                }[source_mode],
                 params,
                 data_file_id=data_file_id,
                 screening_run_id=screening_run_id,
+                human_review_run_id=human_review_run_id,
                 progress_callback=update_stage,
             )
         st.session_state[f"{prefix}_task_notice"] = (
@@ -532,16 +545,65 @@ def render(project: dict, user: dict) -> None:
     ui.section_title(t("run_bertopic"))
     source_mode = st.radio(
         t("source_selection"),
-        ["inherit_screening_results", "upload_new_dataset"],
-        format_func=t,
+        ["title_abstract_final_results", "inherit_screening_results", "upload_new_dataset"],
+        format_func=lambda value: t("ai_prescreening_results") if value == "inherit_screening_results" else t(value),
         horizontal=True,
         disabled=busy,
     )
     working_df = None
     screening_run_id = None
+    human_review_run_id = None
     data_file_id = None
 
-    if source_mode == "inherit_screening_results":
+    if source_mode == "title_abstract_final_results":
+        review_runs = [
+            run for run in list_human_review_runs(project_id, user_id)
+            if run["status"] == "completed"
+        ]
+        if not review_runs:
+            ui.empty_state(t("no_final_review_results"), t("no_final_review_results_hint"))
+        else:
+            review_map = {int(run["id"]): run for run in review_runs}
+            human_review_run_id = st.selectbox(
+                t("select_final_review_source"),
+                list(review_map),
+                format_func=lambda item_id: (
+                    f"{review_map[item_id].get('source_filename') or t('unknown_data_source')} | "
+                    f"{t('human_review_batch')} #{item_id}"
+                ),
+                key=f"{prefix}_human_review_source",
+                disabled=busy,
+            )
+            final_scope = st.radio(
+                t("topic_inclusion_scope"),
+                ["include_only", "include_and_maybe"],
+                format_func=t,
+                horizontal=True,
+                key=f"{prefix}_final_scope",
+                disabled=busy,
+            )
+            final_rows = get_title_abstract_final_results(
+                int(human_review_run_id), project_id, user_id
+            )
+            allowed = {"include"} if final_scope == "include_only" else {"include", "maybe"}
+            eligible_rows = [row for row in final_rows if row.get("final_decision") in allowed]
+            review_run = get_human_review_run(int(human_review_run_id), project_id, user_id)
+            data_file_id = int(review_run["data_file_id"])
+            screening_run_id = int(review_run["screening_run_id"])
+            if eligible_rows:
+                working_df = pd.DataFrame(
+                    {
+                        "Record-id": [row["record_id"] for row in eligible_rows],
+                        "Title": [row["title"] for row in eligible_rows],
+                        "Abstract": [row["abstract"] for row in eligible_rows],
+                    }
+                )
+                st.warning(t("final_topic_exploratory_notice"))
+                st.caption(t("topic_source_record_count").format(count=len(working_df)))
+            else:
+                st.info(t("no_eligible_final_records"))
+
+    elif source_mode == "inherit_screening_results":
         screening_runs = list_screening_runs(project_id, user_id)
         file_names = {int(item["id"]): item["filename"] for item in get_project_files(project_id, user_id)}
         completed_runs = []
@@ -563,10 +625,19 @@ def render(project: dict, user: dict) -> None:
                 disabled=busy,
             )
             screening_run_id = int(chosen_run["id"])
+            ai_scope = st.radio(
+                t("topic_inclusion_scope"),
+                ["include_only", "include_and_maybe"],
+                format_func=t,
+                horizontal=True,
+                key=f"{prefix}_ai_scope",
+                disabled=busy,
+            )
             try:
                 source_df = read_export_dataframe(chosen_run["export_path"])
+                allowed = {"include"} if ai_scope == "include_only" else {"include", "maybe"}
                 if "decision" in source_df.columns:
-                    source_df = source_df[source_df["decision"] == "include"]
+                    source_df = source_df[source_df["decision"].isin(allowed)]
                 if source_df.empty:
                     st.info(t("bertopic_no_include_records"))
                 else:
@@ -575,6 +646,7 @@ def render(project: dict, user: dict) -> None:
                         merged = base_df.merge(source_df[["record_id"]], left_on="Record-id", right_on="record_id", how="inner")
                         working_df = merged.drop(columns=["record_id"])
                         data_file_id = int(file_record["id"])
+                        st.warning(t("ai_topic_incomplete_review_notice"))
                         st.caption(f"{t('current_data_source')}: {file_record['filename']} | run #{chosen_run['id']}")
             except ManagedFileMissingError:
                 logger.exception("Inherited BERTopic source file is missing for screening_run_id=%s", screening_run_id)
@@ -583,6 +655,7 @@ def render(project: dict, user: dict) -> None:
                 logger.exception("Preparing inherited BERTopic source failed for project_id=%s", project_id)
                 st.error(t("bertopic_source_failed"))
     else:
+        st.info(t("independent_topic_formal_notice"))
         ui.upload_hint(t("upload_drag_hint"), t("upload_csv_hint"))
         upload = st.file_uploader(
             t("upload_new_dataset"),
@@ -603,7 +676,9 @@ def render(project: dict, user: dict) -> None:
                     save_name = f"{Path(upload.name).stem or 'topic_dataset'}.csv"
                     save_bytes = preview_df.to_csv(index=False).encode("utf-8-sig")
                     if upload_token != st.session_state[f"{prefix}_handled_topic_upload_token"]:
-                        saved = save_data_bytes(user_id, project_id, save_name, save_bytes)
+                        saved = save_data_bytes(
+                            user_id, project_id, save_name, save_bytes, purpose="topic_analysis"
+                        )
                         st.session_state[f"{prefix}_handled_topic_upload_token"] = upload_token
                         st.session_state[f"{prefix}_uploaded_data_file_id"] = int(saved["file_id"])
                     data_file_id = int(st.session_state[f"{prefix}_uploaded_data_file_id"])
@@ -621,7 +696,6 @@ def render(project: dict, user: dict) -> None:
             except Exception:
                 logger.exception("BERTopic upload failed for project_id=%s filename=%s", project_id, upload.name)
                 st.error(t("upload_failed_generic"))
-
     existing_topic_runs = get_existing_topic_runs_for_file(project_id, user_id, int(data_file_id)) if data_file_id else []
     completed_topic_runs = [run for run in existing_topic_runs if run["status"] == "completed"]
     confirm_overwrite_key = f"{prefix}_confirm_topic_overwrite"
@@ -699,4 +773,7 @@ def render(project: dict, user: dict) -> None:
     st.caption(t("bertopic_default_settings"))
 
     _render_topic_results(project_id, user_id, disabled=busy)
-    _run_pending_topic_task(prefix, project_id, user_id, working_df, source_mode, data_file_id, screening_run_id)
+    _run_pending_topic_task(
+        prefix, project_id, user_id, working_df, source_mode,
+        data_file_id, screening_run_id, human_review_run_id,
+    )

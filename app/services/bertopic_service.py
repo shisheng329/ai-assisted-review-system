@@ -236,6 +236,7 @@ def _base_error_detail(payload: dict[str, Any] | None = None, work: pd.DataFrame
         "source_type": payload.get("source_type"),
         "data_file_id": payload.get("data_file_id"),
         "screening_run_id": payload.get("screening_run_id"),
+        "human_review_run_id": payload.get("human_review_run_id"),
         "params": params,
         "text_fields": ["Title", "Abstract"],
         "embedding_model": "all-MiniLM-L6-v2",
@@ -299,6 +300,7 @@ def _write_worker_payload(
     config: dict[str, Any],
     data_file_id: int | None,
     screening_run_id: int | None,
+    human_review_run_id: int | None,
 ) -> Path:
     payload_dir = _worker_payload_dir(user_id, project_id)
     input_path = payload_dir / f"bertopic_{run_id}_input.csv"
@@ -313,6 +315,7 @@ def _write_worker_payload(
         "source_type": source_type,
         "data_file_id": data_file_id,
         "screening_run_id": screening_run_id,
+        "human_review_run_id": human_review_run_id,
         "params": config,
         "input_path": str(input_path),
         "result_path": str(result_path),
@@ -442,6 +445,7 @@ def run_bertopic(
     params: dict[str, Any],
     data_file_id: int | None = None,
     screening_run_id: int | None = None,
+    human_review_run_id: int | None = None,
     timeout_seconds: int = BERTOPIC_WORKER_TIMEOUT_SECONDS,
     progress_callback: BERTopicProgressCallback | None = None,
 ) -> dict[str, Any]:
@@ -449,12 +453,17 @@ def run_bertopic(
     config = _normalize_params(params, len(work))
     run_id = db.execute(
         """
-        INSERT INTO topic_runs (project_id, user_id, source_type, data_file_id, screening_run_id, params_json, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)
+        INSERT INTO topic_runs (
+            project_id, user_id, source_type, data_file_id, screening_run_id,
+            human_review_run_id, params_json, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
         """,
-        (project_id, user_id, source_type, data_file_id, screening_run_id, json_dumps(config), utc_now_iso(), utc_now_iso()),
+        (project_id, user_id, source_type, data_file_id, screening_run_id, human_review_run_id, json_dumps(config), utc_now_iso(), utc_now_iso()),
     )
-    payload_path = _write_worker_payload(run_id, project_id, user_id, work, source_type, config, data_file_id, screening_run_id)
+    payload_path = _write_worker_payload(
+        run_id, project_id, user_id, work, source_type, config,
+        data_file_id, screening_run_id, human_review_run_id,
+    )
     env = os.environ.copy()
     env["NUMBA_CACHE_DIR"] = str(_ensure_numba_cache_dir())
     env.setdefault("HF_HUB_OFFLINE", "1")
