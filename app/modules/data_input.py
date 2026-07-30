@@ -58,7 +58,11 @@ def _render_upload(project_id: int, user_id: int) -> None:
             return
         ss.set_value(ss.PENDING_DATASET_UPLOAD, {"name": upload.name, "bytes": upload.getvalue()})
         ui.section_title(t("upload_preview"), upload.name)
-        st.dataframe(preview_df.head(10), use_container_width=True)
+        st.dataframe(
+            preview_df.head(10),
+            use_container_width=True,
+            column_config=ui.dataframe_column_config(preview_df.columns),
+        )
         if st.button(t("save_to_project"), key="save_pending_dataset", use_container_width=True):
             pending = ss.get(ss.PENDING_DATASET_UPLOAD)
             if pending:
@@ -94,7 +98,7 @@ def _render_files(project_id: int, user_id: int) -> None:
         ui.empty_state(t("no_data"), t("upload_dataset_hint"))
         return
 
-    with ui.fixed_list_container(height=320):
+    with ui.fixed_list_container(height=320, hint=t("scroll_more_hint")):
         header = st.columns([3, 1.2, 1.1, 1.4, 1.4])
         for col, label in zip(header, [t("select_dataset_file"), t("created_at"), t("run_status"), t("bound_results"), t("actions")]):
             col.caption(label)
@@ -138,7 +142,11 @@ def _render_active_preview(project_id: int, user_id: int) -> None:
     metrics = st.columns(2)
     metrics[0].metric(t("record_count"), active_file["row_count"])
     metrics[1].metric(t("abstract_count"), active_file["abstract_count"])
-    st.dataframe(active_df.head(10), use_container_width=True)
+    st.dataframe(
+        active_df.head(10),
+        use_container_width=True,
+        column_config=ui.dataframe_column_config(active_df.columns),
+    )
 
 
 def render(project: dict, user: dict) -> None:

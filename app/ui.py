@@ -121,7 +121,7 @@ def render_context_status(
 
 
 def apply_page_width(mode: str = "standard") -> None:
-    widths = {"compact": "1160px", "standard": "1320px", "wide": "1540px"}
+    widths = {"compact": "1160px", "standard": "1280px", "wide": "1420px"}
     max_width = widths.get(mode, widths["standard"])
     st.markdown(
         f"""
@@ -129,11 +129,14 @@ def apply_page_width(mode: str = "standard") -> None:
         .block-container {{
             max-width: {max_width} !important;
             width: min(100%, {max_width}) !important;
+            margin-inline: auto !important;
+            padding-inline: clamp(1rem, 2.2vw, 2rem) !important;
         }}
         @media (max-width: 760px) {{
             .block-container {{
                 width: 100% !important;
                 max-width: 100% !important;
+                padding-inline: 0.75rem !important;
             }}
         }}
         </style>
@@ -165,8 +168,64 @@ def row_separator() -> None:
     st.markdown("<div class='row-separator'></div>", unsafe_allow_html=True)
 
 
-def fixed_list_container(height: int = 280):
-    return st.container(height=height, border=True)
+def fixed_list_container(height: int = 280, hint: str = ""):
+    if hint:
+        st.caption(hint)
+    container = st.container(height=height, border=True)
+    with container:
+        st.markdown("<span class='fixed-list-scroll-marker' aria-hidden='true'></span>", unsafe_allow_html=True)
+    return container
+
+
+def dataframe_column_config(columns: Iterable[object]) -> dict[str, object]:
+    config: dict[str, object] = {}
+    small_text = {
+        "topic",
+        "count",
+        "record-id",
+        "record_id",
+        "publication year",
+        "year",
+        "status",
+        "decision",
+        "confidence",
+    }
+    medium_text = {
+        "name",
+        "title",
+        "filename",
+        "file_name",
+        "item type",
+        "provider",
+        "model",
+        "primary_reason_code",
+    }
+    large_text = {
+        "representation",
+        "representative_docs",
+        "abstract",
+        "author",
+        "rationale",
+        "reason",
+        "error_message",
+        "extracted_value",
+    }
+    for column in columns:
+        name = str(column)
+        normalized = name.strip().lower()
+        is_dimension = normalized.startswith("d") and normalized[1:].isdigit()
+        if normalized in small_text or is_dimension:
+            config[name] = st.column_config.TextColumn(name, width="small")
+        elif normalized in large_text:
+            config[name] = st.column_config.TextColumn(name, width="large")
+        elif normalized in medium_text:
+            config[name] = st.column_config.TextColumn(name, width="medium")
+    return config
+
+
+def render_busy_banner(task_label: str, stage: str = "") -> None:
+    detail = f"{task_label} - {stage}" if stage else task_label
+    st.info(detail)
 
 
 def upload_hint(title: str, body: str = "") -> None:
@@ -359,6 +418,24 @@ def apply_global_styles() -> None:
             padding-left: 1.1rem !important;
             padding-right: 1.1rem !important;
             max-width: 1480px;
+        }
+        .fixed-list-scroll-marker {
+            display: none;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.fixed-list-scroll-marker) {
+            min-width: 0;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.fixed-list-scroll-marker) * {
+            scrollbar-width: thin;
+            scrollbar-color: #aebbb7 transparent;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.fixed-list-scroll-marker) *::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.fixed-list-scroll-marker) *::-webkit-scrollbar-thumb {
+            background: #aebbb7;
+            border-radius: 8px;
         }
         section[data-testid="stSidebar"] {
             background: rgba(255, 255, 255, 0.94);

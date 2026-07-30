@@ -124,7 +124,7 @@ def _render_api_configs(user: dict) -> None:
         ui.empty_state(t("no_api_configs"), t("api_config_hint"))
         return
 
-    with ui.fixed_list_container(height=300):
+    with ui.fixed_list_container(height=300, hint=t("scroll_more_hint")):
         header = st.columns([1.5, 2.3, 1.4, 1.2, 1.8])
         for col, label in zip(header, [t("provider"), t("base_url"), t("model"), t("run_status"), t("actions")]):
             col.caption(label)

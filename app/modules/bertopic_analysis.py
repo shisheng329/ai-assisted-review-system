@@ -52,6 +52,9 @@ def _ensure_state(project_id: int) -> None:
     st.session_state.setdefault(f"{prefix}_nr_topics", 15)
     st.session_state.setdefault(f"{prefix}_handled_topic_upload_token", "")
     st.session_state.setdefault(f"{prefix}_uploaded_data_file_id", None)
+    st.session_state.setdefault(f"{prefix}_pending_topic_task", None)
+    st.session_state.setdefault(f"{prefix}_pending_ai_task", None)
+    st.session_state.setdefault(f"{prefix}_task_notice", None)
 
 
 def _chart_title(chart_key: str) -> str:
@@ -160,6 +163,7 @@ def _format_screening_run_label(item: dict[str, Any], file_names: dict[int, str]
 
 
 def _render_ai_text_result(
+    project_id: int,
     run_id: int,
     result_key: str,
     title_key: str,
@@ -169,17 +173,40 @@ def _render_ai_text_result(
     generate_fn,
     result_height: int = 220,
 ) -> None:
+    prefix = f"bertopic_{project_id}"
     open_key = f"bertopic_ai_result_open_{run_id}_{result_key}"
-
-    def generate_result() -> None:
+    pending = st.session_state.get(f"{prefix}_pending_ai_task")
+    if (
+        isinstance(pending, dict)
+        and pending.get("phase") == "run"
+        and int(pending.get("run_id") or 0) == run_id
+        and pending.get("result_key") == result_key
+        and ss.task_matches(str(pending.get("task_id") or ""), module="bertopic", project_id=project_id)
+    ):
+        task_id = str(pending.get("task_id") or "")
         try:
-            with st.status(t("ai_generating"), expanded=False):
-                generate_fn()
+            ss.update_task_stage(task_id, t("ai_generating"))
+            generate_fn()
+            st.session_state[f"{prefix}_task_notice"] = ("success", t("ai_generation_complete"))
             st.session_state[open_key] = True
-            st.rerun()
         except Exception:
             logger.exception("BERTopic AI text generation failed for run_id=%s key=%s", run_id, result_key)
-            st.error(t("ai_operation_failed"))
+            st.session_state[f"{prefix}_task_notice"] = ("error", t("ai_operation_failed"))
+        finally:
+            st.session_state[f"{prefix}_pending_ai_task"] = None
+            ss.end_task(task_id)
+        st.rerun()
+
+    def generate_result() -> None:
+        task_id = ss.begin_task("bertopic_ai", project_id, "bertopic", t("ai_generating"))
+        if task_id:
+            st.session_state[f"{prefix}_pending_ai_task"] = {
+                "task_id": task_id,
+                "phase": "run",
+                "run_id": run_id,
+                "result_key": result_key,
+            }
+            st.rerun()
 
     if current_text:
         if open_key not in st.session_state:
@@ -202,6 +229,7 @@ def _render_ai_text_result(
 
 def _render_chart_card(
     column,
+    project_id: int,
     chart_key: str,
     artifact_path: str | None,
     diagnostic: dict[str, Any],
@@ -210,6 +238,7 @@ def _render_chart_card(
     topic_info_csv: str,
     user_id: int,
     topic_count: int,
+    disabled: bool = False,
 ) -> None:
     with column:
         st.markdown(f"#### {_chart_title(chart_key)}")
@@ -238,6 +267,7 @@ def _render_chart_card(
         if chart_payload is None:
             if interpretation:
                 _render_ai_text_result(
+                    project_id,
                     run_id,
                     f"interpret_{chart_key}",
                     "chart_interpretation",
@@ -250,12 +280,13 @@ def _render_chart_card(
             return
 
         _render_ai_text_result(
+            project_id,
             run_id,
             f"interpret_{chart_key}",
             "chart_interpretation",
             "generate_interpretation",
             interpretation,
-            get_active_api_config(user_id) is None,
+            disabled or get_active_api_config(user_id) is None,
             lambda: save_chart_interpretation(
                 user_id,
                 run_id,
@@ -266,12 +297,56 @@ def _render_chart_card(
             result_height=220,
         )
 
-def _render_topic_results(project_id: int, user_id: int) -> None:
+
+def _render_topic_charts(
+    project_id: int,
+    user_id: int,
+    run_id: int,
+    topic_info_csv: str,
+    topic_count: int,
+    artifacts: dict[str, Any],
+    diagnostics: dict[str, Any],
+    interpretations: dict[str, str],
+    disabled: bool = False,
+) -> None:
+    chart_cols = st.columns(3)
+    for index, chart_key in enumerate(["barchart", "topics", "hierarchy"]):
+        try:
+            _render_chart_card(
+                chart_cols[index],
+                project_id,
+                chart_key,
+                artifacts.get(chart_key),
+                dict(diagnostics.get(chart_key) or {}),
+                interpretations.get(chart_key, ""),
+                run_id,
+                topic_info_csv,
+                user_id,
+                topic_count,
+                disabled,
+            )
+        except Exception:
+            logger.exception(
+                "BERTopic chart card failed for project_id=%s run_id=%s chart=%s",
+                project_id,
+                run_id,
+                chart_key,
+            )
+            with chart_cols[index]:
+                st.warning(t("chart_unavailable"))
+
+
+def _render_topic_results(project_id: int, user_id: int, disabled: bool = False) -> None:
     runs = list_topic_runs(project_id, user_id)
     if not runs:
         return
     ui.section_title(t("topic_overview"))
-    selected_run = st.selectbox(t("bertopic_run"), runs, format_func=_format_topic_run_label)
+    selected_run = st.selectbox(
+        t("bertopic_run"),
+        runs,
+        format_func=_format_topic_run_label,
+        disabled=disabled,
+    )
     if selected_run.get("status") == "failed":
         message = selected_run.get("error_message") or t("bertopic_failed_unknown")
         st.warning(f"{t('bertopic_failed_reason')}: {message}")
@@ -283,12 +358,20 @@ def _render_topic_results(project_id: int, user_id: int) -> None:
     topic_info = pd.DataFrame(selected_run.get("topic_info", []))
     topic_count = _topic_count(topic_info)
     if not topic_info.empty:
-        st.dataframe(topic_info, use_container_width=True)
+        st.dataframe(
+            topic_info,
+            use_container_width=True,
+            column_config=ui.dataframe_column_config(topic_info.columns),
+        )
     if selected_run.get("output_path"):
         try:
             output_path = require_existing_path(selected_run["output_path"])
             out_df = read_export_dataframe(output_path)
-            st.dataframe(out_df.head(50), use_container_width=True)
+            st.dataframe(
+                out_df.head(50),
+                use_container_width=True,
+                column_config=ui.dataframe_column_config(out_df.columns),
+            )
             with output_path.open("rb") as fh:
                 st.download_button(t("export_results"), data=fh.read(), file_name=output_path.name, mime="text/csv")
         except ManagedFileMissingError:
@@ -304,43 +387,43 @@ def _render_topic_results(project_id: int, user_id: int) -> None:
     llm_col1, llm_col2 = st.columns(2)
     with llm_col1:
         _render_ai_text_result(
+            project_id,
             run_id,
             "topic_names",
             "topic_name_suggestions",
             "generate_topic_names",
             interpretations.get("topic_names", ""),
-            get_active_api_config(user_id) is None,
+            disabled or get_active_api_config(user_id) is None,
             lambda: save_topic_names(user_id, run_id, topic_info_csv, current_language()),
         )
     with llm_col2:
         _render_ai_text_result(
+            project_id,
             run_id,
             "topic_explain",
             "topic_explanation",
             "generate_topic_explanation",
             interpretations.get("topic_explanation", ""),
-            get_active_api_config(user_id) is None,
+            disabled or get_active_api_config(user_id) is None,
             lambda: save_topic_explanation(user_id, run_id, topic_info_csv, current_language()),
         )
 
     artifacts = selected_run.get("artifacts", {})
     diagnostics = dict((selected_run.get("error_detail") or {}).get("chart_diagnostics") or {})
-    chart_cols = st.columns(3)
-    for index, chart_key in enumerate(["barchart", "topics", "hierarchy"]):
-        _render_chart_card(
-            chart_cols[index],
-            chart_key,
-            artifacts.get(chart_key),
-            dict(diagnostics.get(chart_key) or {}),
-            interpretations.get(chart_key, ""),
-            run_id,
-            topic_info_csv,
-            user_id,
-            topic_count,
-        )
+    _render_topic_charts(
+        project_id,
+        user_id,
+        run_id,
+        topic_info_csv,
+        topic_count,
+        artifacts,
+        diagnostics,
+        interpretations,
+        disabled,
+    )
 
     pending_delete_id = ss.get(ss.PENDING_DELETE_TOPIC_RUN_ID)
-    if pending_delete_id:
+    if pending_delete_id and not disabled:
         ui.confirm_dialog(
             t("confirm_delete_title"),
             t("delete_topic_result_confirm"),
@@ -349,9 +432,94 @@ def _render_topic_results(project_id: int, user_id: int) -> None:
             lambda: delete_topic_run(project_id, user_id, int(pending_delete_id)),
             ss.PENDING_DELETE_TOPIC_RUN_ID,
         )
-    if st.button(t("delete_topic_result"), key=f"delete_topic_run_{selected_run['id']}", use_container_width=True):
+    if st.button(
+        t("delete_topic_result"),
+        key=f"delete_topic_run_{selected_run['id']}",
+        use_container_width=True,
+        disabled=disabled,
+    ):
         ss.set_value(ss.PENDING_DELETE_TOPIC_RUN_ID, int(selected_run["id"]))
         st.rerun()
+
+
+def _show_task_notice(prefix: str) -> None:
+    notice = st.session_state.pop(f"{prefix}_task_notice", None)
+    if not notice:
+        return
+    level, message = notice
+    if level == "success":
+        st.success(message)
+    else:
+        st.error(message)
+
+
+def _run_pending_topic_task(
+    prefix: str,
+    project_id: int,
+    user_id: int,
+    working_df: pd.DataFrame | None,
+    source_mode: str,
+    data_file_id: int | None,
+    screening_run_id: int | None,
+) -> None:
+    pending = st.session_state.get(f"{prefix}_pending_topic_task")
+    if not isinstance(pending, dict) or pending.get("phase") != "run":
+        return
+    task_id = str(pending.get("task_id") or "")
+    if not ss.task_matches(task_id, module="bertopic", project_id=project_id):
+        return
+
+    params = {
+        "random_state": st.session_state[f"{prefix}_random_state"],
+        "n_neighbors": st.session_state[f"{prefix}_n_neighbors"],
+        "n_components": st.session_state[f"{prefix}_n_components"],
+        "min_topic_size": st.session_state[f"{prefix}_min_topic_size"],
+        "nr_topics": st.session_state[f"{prefix}_nr_topics"],
+    }
+    try:
+        if working_df is None:
+            raise BERTopicInputError("No topic data is available")
+        with st.status(t("bertopic_running"), expanded=True) as status:
+
+            def update_stage(stage: str) -> None:
+                label = t(f"bertopic_stage_{stage}")
+                ss.update_task_stage(task_id, label)
+                status.update(label=label, state="running", expanded=True)
+
+            result = run_bertopic(
+                project_id,
+                user_id,
+                working_df,
+                "screening" if source_mode == "inherit_screening_results" else "upload",
+                params,
+                data_file_id=data_file_id,
+                screening_run_id=screening_run_id,
+                progress_callback=update_stage,
+            )
+        st.session_state[f"{prefix}_task_notice"] = (
+            "success",
+            f"{t('run_complete')} #{result['run_id']}",
+        )
+    except BERTopicDependencyError:
+        logger.exception("BERTopic dependencies are missing for project_id=%s user_id=%s", project_id, user_id)
+        st.session_state[f"{prefix}_task_notice"] = ("error", t("bertopic_dependencies_missing"))
+    except BERTopicInputError:
+        logger.exception("BERTopic input is too small or invalid for project_id=%s user_id=%s", project_id, user_id)
+        st.session_state[f"{prefix}_task_notice"] = ("error", t("bertopic_input_too_small"))
+    except BERTopicTimeoutError:
+        logger.exception("BERTopic worker timed out for project_id=%s user_id=%s", project_id, user_id)
+        st.session_state[f"{prefix}_task_notice"] = ("error", t("bertopic_timeout"))
+    except BERTopicRuntimeError as exc:
+        logger.exception("BERTopic run failed for project_id=%s user_id=%s", project_id, user_id)
+        st.session_state[f"{prefix}_task_notice"] = ("error", f"{t('bertopic_run_failed')}: {str(exc)[:240]}")
+    except Exception:
+        logger.exception("BERTopic run failed for project_id=%s user_id=%s", project_id, user_id)
+        st.session_state[f"{prefix}_task_notice"] = ("error", t("bertopic_run_failed"))
+    finally:
+        st.session_state[f"{prefix}_pending_topic_task"] = None
+        st.session_state.pop(f"{prefix}_confirm_topic_overwrite", None)
+        ss.end_task(task_id)
+    st.rerun()
 
 
 def render(project: dict, user: dict) -> None:
@@ -359,8 +527,16 @@ def render(project: dict, user: dict) -> None:
     user_id = int(user["id"])
     _ensure_state(project_id)
     prefix = f"bertopic_{project_id}"
+    busy = ss.is_busy()
+    _show_task_notice(prefix)
     ui.section_title(t("run_bertopic"))
-    source_mode = st.radio(t("source_selection"), ["inherit_screening_results", "upload_new_dataset"], format_func=t, horizontal=True)
+    source_mode = st.radio(
+        t("source_selection"),
+        ["inherit_screening_results", "upload_new_dataset"],
+        format_func=t,
+        horizontal=True,
+        disabled=busy,
+    )
     working_df = None
     screening_run_id = None
     data_file_id = None
@@ -380,7 +556,12 @@ def render(project: dict, user: dict) -> None:
         if not completed_runs:
             ui.empty_state(t("no_screening_results"), t("source_selection"))
         else:
-            chosen_run = st.selectbox(t("screening_run"), completed_runs, format_func=lambda item: _format_screening_run_label(item, file_names))
+            chosen_run = st.selectbox(
+                t("screening_run"),
+                completed_runs,
+                format_func=lambda item: _format_screening_run_label(item, file_names),
+                disabled=busy,
+            )
             screening_run_id = int(chosen_run["id"])
             try:
                 source_df = read_export_dataframe(chosen_run["export_path"])
@@ -403,7 +584,13 @@ def render(project: dict, user: dict) -> None:
                 st.error(t("bertopic_source_failed"))
     else:
         ui.upload_hint(t("upload_drag_hint"), t("upload_csv_hint"))
-        upload = st.file_uploader(t("upload_new_dataset"), type=["csv", "xlsx", "xls"], key="topic_upload", label_visibility="collapsed")
+        upload = st.file_uploader(
+            t("upload_new_dataset"),
+            type=["csv", "xlsx", "xls"],
+            key="topic_upload",
+            label_visibility="collapsed",
+            disabled=busy,
+        )
         if upload is not None:
             try:
                 upload_bytes = upload.getvalue()
@@ -422,7 +609,12 @@ def render(project: dict, user: dict) -> None:
                     data_file_id = int(st.session_state[f"{prefix}_uploaded_data_file_id"])
                     file_record, working_df = load_project_dataframe(project_id, user_id, data_file_id)
                     st.caption(f"{t('current_data_source')}: {file_record['filename'] if file_record else upload.name}")
-                    st.dataframe((working_df if working_df is not None else preview_df).head(10), use_container_width=True)
+                    preview = (working_df if working_df is not None else preview_df).head(10)
+                    st.dataframe(
+                        preview,
+                        use_container_width=True,
+                        column_config=ui.dataframe_column_config(preview.columns),
+                    )
             except ValueError as exc:
                 logger.exception("BERTopic upload validation failed for project_id=%s filename=%s", project_id, upload.name)
                 st.error(f"{t('upload_failed')}: {exc}")
@@ -436,71 +628,75 @@ def render(project: dict, user: dict) -> None:
     if completed_topic_runs:
         st.info(t("existing_topic_result_hint"))
 
-    def execute_topic_run() -> None:
-        params = {
-            "random_state": st.session_state[f"{prefix}_random_state"],
-            "n_neighbors": st.session_state[f"{prefix}_n_neighbors"],
-            "n_components": st.session_state[f"{prefix}_n_components"],
-            "min_topic_size": st.session_state[f"{prefix}_min_topic_size"],
-            "nr_topics": st.session_state[f"{prefix}_nr_topics"],
-        }
-        try:
-            with st.status(t("bertopic_running"), expanded=True) as status:
-                def update_stage(stage: str) -> None:
-                    status.update(label=t(f"bertopic_stage_{stage}"), state="running", expanded=True)
-
-                result = run_bertopic(
-                    project_id,
-                    user_id,
-                    working_df,
-                    "screening" if source_mode == "inherit_screening_results" else "upload",
-                    params,
-                    data_file_id=data_file_id,
-                    screening_run_id=screening_run_id,
-                    progress_callback=update_stage,
-                )
-                status.update(label=f"{t('run_complete')} #{result['run_id']}", state="complete", expanded=False)
-            st.session_state.pop(confirm_overwrite_key, None)
-            st.success(f"{t('run_complete')} #{result['run_id']}")
+    def queue_topic_run() -> None:
+        task_id = ss.begin_task("bertopic", project_id, "bertopic", t("bertopic_running"))
+        if task_id:
+            st.session_state[f"{prefix}_pending_topic_task"] = {"task_id": task_id, "phase": "run"}
             st.rerun()
-        except BERTopicDependencyError:
-            logger.exception("BERTopic dependencies are missing for project_id=%s user_id=%s", project_id, user_id)
-            st.error(t("bertopic_dependencies_missing"))
-        except BERTopicInputError:
-            logger.exception("BERTopic input is too small or invalid for project_id=%s user_id=%s", project_id, user_id)
-            st.error(t("bertopic_input_too_small"))
-        except BERTopicTimeoutError:
-            logger.exception("BERTopic worker timed out for project_id=%s user_id=%s", project_id, user_id)
-            st.error(t("bertopic_timeout"))
-        except BERTopicRuntimeError as exc:
-            logger.exception("BERTopic run failed for project_id=%s user_id=%s", project_id, user_id)
-            st.error(f"{t('bertopic_run_failed')}: {str(exc)[:240]}")
-        except Exception:
-            logger.exception("BERTopic run failed for project_id=%s user_id=%s", project_id, user_id)
-            st.error(t("bertopic_run_failed"))
 
-    if st.button(t("run_bertopic"), use_container_width=True, disabled=working_df is None):
+    if st.button(t("run_bertopic"), use_container_width=True, disabled=busy or working_df is None):
         if completed_topic_runs and not st.session_state.get(confirm_overwrite_key):
             st.session_state[confirm_overwrite_key] = True
             st.rerun()
         else:
-            execute_topic_run()
+            queue_topic_run()
 
     if st.session_state.get(confirm_overwrite_key):
         st.warning(t("overwrite_topic_confirm"))
         confirm_col, cancel_col, _ = st.columns([1.2, 1.2, 4])
-        if confirm_col.button(t("confirm_run"), key=f"{prefix}_confirm_topic_run", use_container_width=True):
-            execute_topic_run()
-        if cancel_col.button(t("cancel"), key=f"{prefix}_cancel_topic_run", use_container_width=True):
+        if confirm_col.button(
+            t("confirm_run"),
+            key=f"{prefix}_confirm_topic_run",
+            use_container_width=True,
+            disabled=busy,
+        ):
+            queue_topic_run()
+        if cancel_col.button(
+            t("cancel"),
+            key=f"{prefix}_cancel_topic_run",
+            use_container_width=True,
+            disabled=busy,
+        ):
             st.session_state.pop(confirm_overwrite_key, None)
             st.rerun()
 
     col1, col2, col3, col4, col5 = st.columns(5)
-    col1.number_input(t("random_state"), step=1, key=f"{prefix}_random_state", help=t("random_state_help"))
-    col2.number_input(t("n_neighbors"), step=1, key=f"{prefix}_n_neighbors", help=t("n_neighbors_help"))
-    col3.number_input(t("n_components"), step=1, key=f"{prefix}_n_components", help=t("n_components_help"))
-    col4.number_input(t("min_topic_size"), step=1, key=f"{prefix}_min_topic_size", help=t("min_topic_size_help"))
-    col5.number_input(t("nr_topics"), step=1, key=f"{prefix}_nr_topics", help=t("nr_topics_help"))
+    col1.number_input(
+        t("random_state"),
+        step=1,
+        key=f"{prefix}_random_state",
+        help=t("random_state_help"),
+        disabled=busy,
+    )
+    col2.number_input(
+        t("n_neighbors"),
+        step=1,
+        key=f"{prefix}_n_neighbors",
+        help=t("n_neighbors_help"),
+        disabled=busy,
+    )
+    col3.number_input(
+        t("n_components"),
+        step=1,
+        key=f"{prefix}_n_components",
+        help=t("n_components_help"),
+        disabled=busy,
+    )
+    col4.number_input(
+        t("min_topic_size"),
+        step=1,
+        key=f"{prefix}_min_topic_size",
+        help=t("min_topic_size_help"),
+        disabled=busy,
+    )
+    col5.number_input(
+        t("nr_topics"),
+        step=1,
+        key=f"{prefix}_nr_topics",
+        help=t("nr_topics_help"),
+        disabled=busy,
+    )
     st.caption(t("bertopic_default_settings"))
 
-    _render_topic_results(project_id, user_id)
+    _render_topic_results(project_id, user_id, disabled=busy)
+    _run_pending_topic_task(prefix, project_id, user_id, working_df, source_mode, data_file_id, screening_run_id)

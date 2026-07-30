@@ -368,7 +368,7 @@ def render_auth() -> None:
         _render_auth_home()
 
 
-def render_shell_header(user: dict, title: str, project: dict | None = None) -> None:
+def render_shell_header(user: dict, title: str, project: dict | None = None, disabled: bool = False) -> None:
     subtitle = f"{t('active_project')}: {project['name']}" if project else ""
     title_col, account_col = st.columns([5, 1.45], vertical_alignment="center")
     with title_col:
@@ -383,17 +383,17 @@ def render_shell_header(user: dict, title: str, project: dict | None = None) -> 
         )
     display_name = user.get("display_name") or user.get("username") or t("current_user")
     with account_col:
-        with st.popover(f"{_user_initial(user)}  {display_name}", use_container_width=True):
+        with st.popover(f"{_user_initial(user)}  {display_name}", use_container_width=True, disabled=disabled):
             st.caption(user.get("email", ""))
-            if st.button(t("profile"), key=f"top_profile_{project['id'] if project else 'root'}", use_container_width=True):
+            if st.button(t("profile"), key=f"top_profile_{project['id'] if project else 'root'}", use_container_width=True, disabled=disabled):
                 ss.set_value(ss.CURRENT_MODULE, "profile")
                 st.rerun()
-            if st.button(t("logout"), key=f"top_logout_{project['id'] if project else 'root'}", use_container_width=True):
+            if st.button(t("logout"), key=f"top_logout_{project['id'] if project else 'root'}", use_container_width=True, disabled=disabled):
                 logout_user()
                 st.rerun()
 
 
-def _render_nav_item(option: str, current: str, prefix: str) -> None:
+def _render_nav_item(option: str, current: str, prefix: str, disabled: bool = False) -> None:
     label = t(option)
     mark = NAV_MARKS.get(option, label[:1].upper())
     if option == current:
@@ -401,12 +401,18 @@ def _render_nav_item(option: str, current: str, prefix: str) -> None:
             f"<div class='nav-active'><span class='nav-mark'>{escape(mark)}</span><span>{escape(label)}</span></div>",
             unsafe_allow_html=True,
         )
-    elif st.sidebar.button(f"{mark}  {label}", key=f"{prefix}_{option}", use_container_width=True):
+    elif st.sidebar.button(
+        f"{mark}  {label}",
+        key=f"{prefix}_{option}",
+        use_container_width=True,
+        disabled=disabled,
+        help=t("busy_navigation_locked") if disabled else None,
+    ):
         ss.set_value(ss.CURRENT_MODULE, option)
         st.rerun()
 
 
-def render_sidebar(user: dict, options: list[str], current: str, project: dict | None = None) -> None:
+def render_sidebar(user: dict, options: list[str], current: str, project: dict | None = None, disabled: bool = False) -> None:
     st.sidebar.markdown(
         f"""
         <div class="brand-block">
@@ -418,10 +424,15 @@ def render_sidebar(user: dict, options: list[str], current: str, project: dict |
         unsafe_allow_html=True,
     )
     for option in options:
-        _render_nav_item(option, current, "nav_project" if project else "nav_main")
+        _render_nav_item(option, current, "nav_project" if project else "nav_main", disabled=disabled)
 
     st.sidebar.markdown("---")
-    if project and st.sidebar.button(t("back_to_projects"), use_container_width=True):
+    if project and st.sidebar.button(
+        t("back_to_projects"),
+        use_container_width=True,
+        disabled=disabled,
+        help=t("busy_navigation_locked") if disabled else None,
+    ):
         ss.set_value(ss.CURRENT_PROJECT_ID, None)
         ss.set_value(ss.CURRENT_MODULE, "projects")
         st.rerun()
@@ -451,21 +462,33 @@ def render_authenticated() -> None:
         return
 
     options = ["dashboard", "data_input", "screening_settings", "screening", "bertopic", "pdf_extraction", "profile"]
+    busy_state = ss.get_busy_state()
+    busy_for_project = bool(
+        busy_state["is_busy"] and busy_state["project_id"] == int(project["id"])
+    )
     current = ss.get(ss.CURRENT_MODULE, "dashboard")
     current = current if current in options else "dashboard"
+    if busy_for_project and busy_state["module"] in options:
+        current = str(busy_state["module"])
     ss.set_value(ss.CURRENT_MODULE, current)
-    render_sidebar(user, options, current, project)
+    render_sidebar(user, options, current, project, disabled=busy_for_project)
     width_mode = {
         "dashboard": "wide",
         "data_input": "wide",
         "screening_settings": "compact",
         "screening": "standard",
         "bertopic": "wide",
-        "pdf_extraction": "compact",
+        "pdf_extraction": "standard",
         "profile": "compact",
     }.get(current, "standard")
     ui.apply_page_width(width_mode)
-    render_shell_header(user, t(current), project)
+    render_shell_header(user, t(current), project, disabled=busy_for_project)
+    if busy_for_project:
+        task_key = f"task_type_{busy_state['task_type']}"
+        task_label = t(task_key)
+        if task_label == task_key:
+            task_label = str(busy_state["task_type"])
+        ui.render_busy_banner(task_label, str(busy_state.get("stage") or ""))
     if current == "profile":
         profile.render(user)
     else:
