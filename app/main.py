@@ -60,6 +60,7 @@ def _user_initial(user: dict) -> str:
 
 def _set_auth_view(view: str) -> None:
     ss.set_value(ss.AUTH_VIEW, view)
+    st.query_params["auth_view"] = view
 
 
 def _is_valid_email(email: str) -> bool:
@@ -70,68 +71,232 @@ def _current_language_label(language_map: dict[str, str], current_lang: str) -> 
     return next((label for label, value in language_map.items() if value == current_lang), next(iter(language_map.keys())))
 
 
+def _query_param_value(name: str) -> str:
+    value = st.query_params.get(name, "")
+    if isinstance(value, list):
+        return str(value[0]) if value else ""
+    return str(value)
+
+
+def _apply_auth_query_params() -> None:
+    requested_view = _query_param_value("auth_view")
+    if requested_view in {"home", "login", "register"}:
+        ss.set_value(ss.AUTH_VIEW, requested_view)
+
+    requested_language = _query_param_value("lang")
+    if requested_language in {"zh-CN", "en"} and requested_language != ss.get(ss.LANGUAGE, "zh-CN"):
+        set_language(requested_language)
+
+
 def _render_auth_topbar() -> None:
     language_map = language_options()
     current_lang = ss.get(ss.LANGUAGE, "zh-CN")
-    current_label = _current_language_label(language_map, current_lang)
-    brand_col, spacer_col, lang_col, login_col, register_col = st.columns([3.2, 2.2, 1.5, 1.0, 1.25], vertical_alignment="center")
-    with brand_col:
-        st.markdown(
-            f"""
-            <div class='brand-block brand-compact'>
+    current_view = ss.get(ss.AUTH_VIEW, "home")
+    page_nav_html = (
+        f"""
+        <nav class='auth-page-nav' aria-label='{escape(t("homepage_nav_label"))}'>
+          <a href='#workflow'>{escape(t('homepage_nav_workflow'))}</a>
+          <a href='#core-features'>{escape(t('homepage_nav_features'))}</a>
+          <a href='#use-cases'>{escape(t('homepage_nav_use_cases'))}</a>
+          <a href='#getting-started'>{escape(t('homepage_nav_start'))}</a>
+        </nav>
+        """
+        if current_view == "home"
+        else "<span></span>"
+    )
+    language_links = "".join(
+        f"<a class='{'is-active' if value == current_lang else ''}' "
+        f"href='?lang={escape(value)}&auth_view={escape(current_view)}'>{escape(label)}</a>"
+        for label, value in language_map.items()
+    )
+    st.html(
+        f"""
+        <header class='auth-site-header'>
+          <div class='auth-header-inner'>
+            <a class='auth-brand-link' href='#home-top' aria-label='{escape(t('app_title'))}'>
               <span class='brand-mark'>L</span>
               <span class='brand-title'>{escape(t('app_title'))}</span>
+            </a>
+            {page_nav_html}
+            <div class='auth-actions'>
+              <div class='auth-language-links' aria-label='{escape(t("language"))}'>
+                {language_links}
+              </div>
+              <a class='auth-action-link' href='?auth_view=login'>{escape(t('login'))}</a>
+              <a class='auth-action-link' href='?auth_view=register'>{escape(t('register'))}</a>
             </div>
-            """,
+          </div>
+        </header>
+        """
+    )
+
+
+def _render_product_tour_dialog() -> None:
+    @st.dialog(t("homepage_tour_title"))
+    def product_tour() -> None:
+        st.markdown(f"<p class='product-tour-intro'>{escape(t('homepage_tour_intro'))}</p>", unsafe_allow_html=True)
+        for index in range(1, 6):
+            with st.container(border=True):
+                st.caption(f"{index:02d}")
+                st.markdown(f"### {t(f'homepage_workflow_{index}_title')}")
+                st.write(t(f"homepage_workflow_{index}_body"))
+        st.markdown(
+            f"<p class='home-boundary-note'>{escape(t('homepage_ai_boundary'))}</p>",
             unsafe_allow_html=True,
         )
-    with spacer_col:
-        st.empty()
-    with lang_col:
-        selected_label = st.radio(
-            t("language"),
-            list(language_map.keys()),
-            index=list(language_map.keys()).index(current_label),
-            horizontal=True,
-            label_visibility="collapsed",
-            key="auth_language_choice",
-        )
-        selected_language = language_map[selected_label]
-        if selected_language != current_lang:
-            set_language(selected_language)
-            st.rerun()
-    with login_col:
-        if st.button(t("login"), key="auth_nav_login", use_container_width=True):
-            _set_auth_view("login")
-            st.rerun()
-    with register_col:
-        if st.button(t("register"), key="auth_nav_register", use_container_width=True):
-            _set_auth_view("register")
+        if st.button(t("close"), key="close_product_tour", use_container_width=True):
             st.rerun()
 
+    product_tour()
 
-def _render_auth_home() -> None:
+
+def _render_home_section_header(anchor: str, eyebrow: str, title: str, description: str) -> None:
     st.markdown(
         f"""
-        <section class='app-hero'>
-          <p class='kicker'>{escape(t('homepage_kicker'))}</p>
-          <h2>{escape(t('homepage_headline'))}</h2>
-          <p>{escape(t('homepage_intro'))}</p>
+        <section id='{escape(anchor)}' class='home-section-heading'>
+          <p>{escape(eyebrow)}</p>
+          <h2>{escape(title)}</h2>
+          <span>{escape(description)}</span>
         </section>
         """,
         unsafe_allow_html=True,
     )
-    flow_col, use_col = st.columns([1.05, 0.95], gap="medium")
-    with flow_col:
-        ui.surface(
-            t("homepage_flow_title"),
-            "\n".join([t("homepage_flow_1"), t("homepage_flow_2"), t("homepage_flow_3")]),
+
+
+def _render_home_card(label: str, title: str, body: str) -> None:
+    with st.container(border=True):
+        st.caption(label)
+        st.markdown(f"### {title}")
+        st.write(body)
+
+
+def _render_home_card_grid(items: list[dict[str, str]], columns: int) -> None:
+    for start in range(0, len(items), columns):
+        row = st.columns(columns, gap="medium", vertical_alignment="top")
+        for column, item in zip(row, items[start : start + columns]):
+            with column:
+                _render_home_card(item["label"], item["title"], item["body"])
+
+
+def _render_auth_home() -> None:
+    st.markdown("<div id='home-top' class='home-anchor'></div>", unsafe_allow_html=True)
+    hero_copy, hero_example = st.columns([1.05, 0.95], gap="large", vertical_alignment="top")
+    with hero_copy:
+        st.markdown(
+            f"""
+            <section class='home-hero-copy'>
+              <p class='kicker'>{escape(t('homepage_kicker'))}</p>
+              <h1>{escape(t('homepage_headline'))}</h1>
+              <p class='home-hero-intro'>{escape(t('homepage_intro'))}</p>
+              <p class='home-boundary-note'>{escape(t('homepage_ai_boundary'))}</p>
+            </section>
+            """,
+            unsafe_allow_html=True,
         )
-    with use_col:
-        ui.surface(
-            t("homepage_use_cases_title"),
-            "\n".join([t("homepage_use_cases_1"), t("homepage_use_cases_2"), t("homepage_use_cases_3")]),
+        primary_action, secondary_action = st.columns(2, gap="small")
+        with primary_action:
+            if st.button(t("homepage_primary_cta"), key="home_primary_cta", type="primary", use_container_width=True):
+                _render_product_tour_dialog()
+        with secondary_action:
+            st.markdown(
+                f"<a class='home-link-button' href='#core-features'>{escape(t('homepage_secondary_cta'))}</a>",
+                unsafe_allow_html=True,
+            )
+    with hero_example:
+        st.markdown(
+            f"""
+            <aside class='home-result-example' aria-label='{escape(t("homepage_example_title"))}'>
+              <div class='home-example-head'>
+                <div><span>{escape(t('homepage_example_label'))}</span><h2>{escape(t('homepage_example_title'))}</h2></div>
+                <strong>{escape(t('homepage_example_static'))}</strong>
+              </div>
+              <p class='home-paper-title'>{escape(t('homepage_example_paper'))}</p>
+              <dl>
+                <div><dt>{escape(t('homepage_example_advice'))}</dt><dd><span class='home-decision-maybe'>Maybe</span></dd></div>
+                <div><dt>{escape(t('homepage_example_reason'))}</dt><dd>{escape(t('homepage_example_reason_text'))}</dd></div>
+                <div><dt>{escape(t('homepage_example_evidence'))}</dt><dd>{escape(t('homepage_example_evidence_text'))}</dd></div>
+              </dl>
+              <div class='home-human-review'>
+                <span>{escape(t('homepage_example_human_review'))}</span>
+                <div aria-label='{escape(t("homepage_example_visual_only"))}'>
+                  <span>Include</span>
+                  <span>Exclude</span>
+                  <span class='is-selected'>Pending</span>
+                </div>
+                <small>{escape(t('homepage_example_visual_only'))}</small>
+              </div>
+            </aside>
+            """,
+            unsafe_allow_html=True,
         )
+
+    _render_home_section_header(
+        "workflow",
+        t("homepage_workflow_eyebrow"),
+        t("homepage_workflow_title"),
+        t("homepage_workflow_intro"),
+    )
+    workflow_items = [
+        {
+            "label": f"{index:02d}",
+            "title": t(f"homepage_workflow_{index}_title"),
+            "body": t(f"homepage_workflow_{index}_body"),
+        }
+        for index in range(1, 6)
+    ]
+    _render_home_card_grid(workflow_items, 5)
+
+    _render_home_section_header(
+        "core-features",
+        t("homepage_features_eyebrow"),
+        t("homepage_features_title"),
+        t("homepage_features_intro"),
+    )
+    feature_cards = [
+        {
+            "label": f"{index:02d}",
+            "title": t(f"homepage_feature_{index}_title"),
+            "body": t(f"homepage_feature_{index}_body"),
+        }
+        for index in range(1, 7)
+    ]
+    _render_home_card_grid(feature_cards, 3)
+
+    _render_home_section_header(
+        "use-cases",
+        t("homepage_use_cases_eyebrow"),
+        t("homepage_use_cases_title"),
+        t("homepage_use_cases_intro"),
+    )
+    use_case_cards = [
+        {
+            "label": f"{index:02d}",
+            "title": t(f"homepage_use_case_{index}_title"),
+            "body": t(f"homepage_use_case_{index}_body"),
+        }
+        for index in range(1, 4)
+    ]
+    _render_home_card_grid(use_case_cards, 3)
+
+    st.markdown(
+        f"""
+        <section id='getting-started' class='home-final-cta'>
+          <div><p>{escape(t('homepage_start_eyebrow'))}</p><h2>{escape(t('homepage_start_title'))}</h2></div>
+          <span>{escape(t('homepage_start_body'))}</span>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+    final_example, final_register = st.columns(2, gap="small")
+    with final_example:
+        st.markdown(
+            f"<a class='home-link-button' href='#core-features'>{escape(t('homepage_secondary_cta'))}</a>",
+            unsafe_allow_html=True,
+        )
+    with final_register:
+        if st.button(t("homepage_register_cta"), key="home_create_project", type="primary", use_container_width=True):
+            _set_auth_view("register")
+            st.rerun()
 
 
 def _render_login_form() -> None:
@@ -191,6 +356,7 @@ def _render_register_form() -> None:
 
 def render_auth() -> None:
     ss.set_default(ss.AUTH_VIEW, "home")
+    _apply_auth_query_params()
     _render_auth_topbar()
     st.markdown("<div class='row-separator'></div>", unsafe_allow_html=True)
     auth_view = ss.get(ss.AUTH_VIEW, "home")
