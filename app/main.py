@@ -21,6 +21,7 @@ from app.services import db
 from app.services.auth import authenticate_user, bootstrap_auth, login_user, logout_user, register_user
 from app.services.i18n import language_options, set_language, t
 from app.services.projects import get_project
+from app.services.runtime import is_v2
 
 
 logger = logging.getLogger(__name__)
@@ -370,6 +371,7 @@ def render_auth() -> None:
 
 def render_shell_header(user: dict, title: str, project: dict | None = None, disabled: bool = False) -> None:
     subtitle = f"{t('active_project')}: {project['name']}" if project else ""
+    edition_html = ui.status_pill(t("app_edition_v2"), variant="info") if is_v2() else ""
     title_col, account_col = st.columns([5, 1.45], vertical_alignment="center")
     with title_col:
         st.markdown(
@@ -377,6 +379,7 @@ def render_shell_header(user: dict, title: str, project: dict | None = None, dis
             <section class="shell-title">
               <h1>{escape(title)}</h1>
               <p>{escape(subtitle)}</p>
+              {edition_html}
             </section>
             """,
             unsafe_allow_html=True,

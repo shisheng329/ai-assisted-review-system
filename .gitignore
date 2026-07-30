@@ -7,6 +7,9 @@
 data/
 uploads/
 exports/
+data-v2/
+uploads-v2/
+exports-v2/
 *.db
 *.db-journal
 *.sqlite

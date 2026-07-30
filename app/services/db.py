@@ -6,7 +6,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
 
+from .runtime import default_database_path
 from .utils import ensure_dir
+
+
+CURRENT_SCHEMA_VERSION = 2
 
 
 def db_path() -> Path:
@@ -14,7 +18,7 @@ def db_path() -> Path:
     if configured:
         path = Path(configured)
     else:
-        path = Path(__file__).resolve().parents[2] / "data" / "app.db"
+        path = default_database_path()
     ensure_dir(path.parent)
     return path
 
@@ -32,6 +36,103 @@ def _ensure_column(conn: sqlite3.Connection, table_name: str, column_name: str, 
     columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
     if column_name not in columns:
         conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")
+
+
+def _schema_version(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT MAX(version) AS version FROM schema_versions").fetchone()
+    return int(row["version"] or 0)
+
+
+def _record_schema_version(conn: sqlite3.Connection, version: int, description: str) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO schema_versions (version, description, applied_at)
+        VALUES (?, ?, datetime('now'))
+        """,
+        (version, description),
+    )
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    _ensure_column(conn, "data_files", "purpose", "TEXT NOT NULL DEFAULT 'screening'")
+    _ensure_column(conn, "screening_results", "record_key", "TEXT")
+    _ensure_column(conn, "topic_runs", "human_review_run_id", "INTEGER")
+    statements = (
+        """CREATE TABLE IF NOT EXISTS human_review_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            screening_run_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'in_progress',
+            total_records INTEGER NOT NULL DEFAULT 0,
+            reviewed_records INTEGER NOT NULL DEFAULT 0,
+            current_position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            completed_at TEXT,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(screening_run_id) REFERENCES screening_runs(id) ON DELETE RESTRICT
+        )""",
+        """CREATE TABLE IF NOT EXISTS human_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            human_review_run_id INTEGER NOT NULL,
+            record_key TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            exclusion_reason TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            comment TEXT,
+            is_locked INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(human_review_run_id, record_key),
+            FOREIGN KEY(human_review_run_id) REFERENCES human_review_runs(id) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS adjudications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            human_review_run_id INTEGER NOT NULL,
+            record_key TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            exclusion_reason TEXT,
+            rationale TEXT NOT NULL,
+            is_locked INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(human_review_run_id, record_key),
+            FOREIGN KEY(human_review_run_id) REFERENCES human_review_runs(id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_screening_results_record_key ON screening_results(record_key)",
+        "CREATE INDEX IF NOT EXISTS idx_human_review_runs_screening ON human_review_runs(screening_run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_human_reviews_run ON human_reviews(human_review_run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_adjudications_run ON adjudications(human_review_run_id)",
+    )
+    for statement in statements:
+        conn.execute(statement)
+
+
+def _apply_versioned_migrations(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_versions (
+            version INTEGER PRIMARY KEY,
+            description TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    if _schema_version(conn) < 1:
+        _record_schema_version(conn, 1, "V1 baseline schema")
+    if _schema_version(conn) < 2:
+        conn.execute("SAVEPOINT migrate_v2")
+        try:
+            _migrate_v2(conn)
+            _record_schema_version(conn, 2, "V2 human review schema")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT migrate_v2")
+            conn.execute("RELEASE SAVEPOINT migrate_v2")
+            raise
+        else:
+            conn.execute("RELEASE SAVEPOINT migrate_v2")
 
 
 @contextmanager
@@ -271,6 +372,7 @@ def init_db() -> None:
         _ensure_column(conn, "topic_runs", "error_type", "TEXT")
         _ensure_column(conn, "topic_runs", "error_message", "TEXT")
         _ensure_column(conn, "topic_runs", "error_detail_json", "TEXT")
+        _apply_versioned_migrations(conn)
 
 
 def fetch_one(query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:

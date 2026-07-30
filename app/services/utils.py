@@ -8,34 +8,32 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .runtime import app_root, default_database_path, default_exports_path, default_uploads_path
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def app_root() -> Path:
-    return Path(__file__).resolve().parents[2]
-
-
 def data_root() -> Path:
-    base = os.getenv("DATABASE_PATH", str(app_root() / "data" / "app.db"))
+    base = os.getenv("DATABASE_PATH", str(default_database_path()))
     db_path = Path(base)
     return db_path.parent
 
 
-def _configured_dir(env_name: str, default_name: str) -> Path:
+def _configured_dir(env_name: str, default_path: Path) -> Path:
     configured = os.getenv(env_name)
     if configured:
         return Path(configured)
-    return app_root() / default_name
+    return default_path
 
 
 def uploads_root() -> Path:
-    return _configured_dir("UPLOADS_PATH", "uploads")
+    return _configured_dir("UPLOADS_PATH", default_uploads_path())
 
 
 def exports_root() -> Path:
-    return _configured_dir("EXPORTS_PATH", "exports")
+    return _configured_dir("EXPORTS_PATH", default_exports_path())
 
 
 def ensure_dir(path: Path) -> Path:
