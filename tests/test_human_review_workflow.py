@@ -161,3 +161,59 @@ def test_ai_human_comparison_classification(monkeypatch, tmp_path) -> None:
         "soft_conflict": 1,
         "pending": 0,
     }
+
+def _complete_review_with_conflicts(review, project_id, user_id, screening_run_id):
+    review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
+    records = review.get_blind_review_records(review_run_id, project_id, user_id)
+    for record, decision in zip(records, ["include", "include", "exclude"], strict=True):
+        review.save_human_review(
+            review_run_id,
+            project_id,
+            user_id,
+            record["record_key"],
+            decision,
+            exclusion_reason="Out of scope" if decision == "exclude" else "",
+        )
+    review.complete_human_review_run(review_run_id, project_id, user_id)
+    return review_run_id, records
+
+
+def test_adjudication_only_accepts_conflicts_and_is_immutable(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    review_run_id, records = _complete_review_with_conflicts(
+        review, project_id, user_id, screening_run_id
+    )
+    conflicts = review.get_conflicts_for_adjudication(review_run_id, project_id, user_id)
+    assert [row["comparison_status"] for row in conflicts] == ["hard_conflict", "soft_conflict"]
+
+    with pytest.raises(review.HumanReviewError):
+        review.save_adjudication(
+            review_run_id, project_id, user_id, records[0]["record_key"], "include", "Already agreed"
+        )
+    with pytest.raises(review.HumanReviewError):
+        review.save_adjudication(
+            review_run_id, project_id, user_id, records[1]["record_key"], "include", ""
+        )
+    with pytest.raises(review.HumanReviewError):
+        review.save_adjudication(
+            review_run_id, project_id, user_id, records[1]["record_key"], "exclude", "Final exclusion"
+        )
+
+    adjudication_id = review.save_adjudication(
+        review_run_id,
+        project_id,
+        user_id,
+        records[1]["record_key"],
+        "exclude",
+        "The population is clearly out of scope.",
+        "Wrong population",
+    )
+    assert adjudication_id
+    saved = review.get_adjudications(review_run_id, project_id, user_id)
+    assert saved[records[1]["record_key"]]["decision"] == "exclude"
+    assert saved[records[1]["record_key"]]["is_locked"] == 1
+    with pytest.raises(review.HumanReviewLockedError):
+        review.save_adjudication(
+            review_run_id, project_id, user_id, records[1]["record_key"], "include", "Changed mind"
+        )

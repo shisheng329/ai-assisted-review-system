@@ -11,12 +11,15 @@ from app.services.human_review import (
     HumanReviewLockedError,
     complete_human_review_run,
     create_human_review_run,
+    get_adjudications,
     get_ai_human_comparison,
     get_blind_review_records,
     get_human_review_run,
     get_human_reviews,
+    get_conflicts_for_adjudication,
     list_completed_screening_runs,
     list_human_review_runs,
+    save_adjudication,
     save_human_review,
     summarize_ai_human_comparison,
     update_review_position,
@@ -308,7 +311,99 @@ def render_comparison(project_id: int, user_id: int) -> None:
 
 
 def render_adjudication(project_id: int, user_id: int) -> None:
-    ui.empty_state(t("adjudication_not_available"), t("adjudication_not_available_hint"))
+    runs = [run for run in list_human_review_runs(project_id, user_id) if run["status"] == "completed"]
+    if not runs:
+        ui.empty_state(t("no_completed_human_review"), t("no_completed_human_review_hint"))
+        return
+    run_map = {int(run["id"]): run for run in runs}
+    selected_id = st.selectbox(
+        t("select_human_review_for_adjudication"),
+        list(run_map),
+        format_func=lambda item_id: _review_label(run_map[item_id]),
+        key=f"adjudication_review_run_{project_id}",
+    )
+    conflicts = get_conflicts_for_adjudication(int(selected_id), project_id, user_id)
+    adjudications = get_adjudications(int(selected_id), project_id, user_id)
+    if not conflicts:
+        st.success(t("comparison_no_conflicts"))
+        return
+    unresolved = [row for row in conflicts if str(row["record_key"]) not in adjudications]
+    st.caption(
+        t("adjudication_progress").format(
+            completed=len(adjudications), total=len(conflicts), remaining=len(unresolved)
+        )
+    )
+    conflict_map = {str(row["record_key"]): row for row in conflicts}
+    selected_record_key = st.selectbox(
+        t("select_conflict_record"),
+        list(conflict_map),
+        format_func=lambda key: "{} | {} | {}".format(
+            conflict_map[key]["record_id"],
+            conflict_map[key]["title"],
+            t("comparison_" + conflict_map[key]["comparison_status"]),
+        ),
+        key=f"adjudication_record_{selected_id}",
+    )
+    record = conflict_map[str(selected_record_key)]
+    ui.section_title(str(record["title"]))
+    comparison_columns = st.columns(2)
+    with comparison_columns[0]:
+        st.markdown(f"**{t('ai_decision')}:** {record['ai_decision']}")
+        st.caption(f"{t('ai_confidence')}: {record['ai_confidence']} | {t('ai_reason')}: {record['ai_reason_code']}")
+        ui.ai_result_panel(t("ai_rationale"), str(record["ai_rationale"]), height=180)
+    with comparison_columns[1]:
+        st.markdown(f"**{t('human_decision')}:** {record['human_decision']}")
+        if record.get("human_exclusion_reason"):
+            st.caption(f"{t('human_exclusion_reason')}: {record['human_exclusion_reason']}")
+        ui.ai_result_panel(t("review_comment"), str(record.get("human_comment") or t("no_comment")), height=180)
+
+    existing = adjudications.get(str(selected_record_key))
+    if existing:
+        st.success(t("adjudication_locked"))
+        st.markdown(f"**{t('adjudication_decision')}:** {existing['decision']}")
+        if existing.get("exclusion_reason"):
+            st.caption(f"{t('exclusion_reason')}: {existing['exclusion_reason']}")
+        ui.ai_result_panel(t("adjudication_rationale"), str(existing["rationale"]), height=180)
+        return
+
+    decision_key = f"adjudication_{selected_id}_{selected_record_key}_decision"
+    decision = st.radio(
+        t("adjudication_decision"),
+        ["include", "maybe", "exclude"],
+        format_func=lambda value: t(f"decision_{value}"),
+        horizontal=True,
+        index=None,
+        key=decision_key,
+    )
+    reason = st.text_input(
+        t("exclusion_reason"),
+        disabled=decision != "exclude",
+        key=f"adjudication_{selected_id}_{selected_record_key}_reason",
+    )
+    rationale = st.text_area(
+        t("adjudication_rationale"),
+        height=120,
+        key=f"adjudication_{selected_id}_{selected_record_key}_rationale",
+    )
+    disabled = not decision or not rationale.strip() or (decision == "exclude" and not reason.strip())
+    if st.button(
+        t("save_adjudication"),
+        type="primary",
+        use_container_width=True,
+        disabled=disabled,
+        key=f"save_adjudication_{selected_id}_{selected_record_key}",
+    ):
+        try:
+            save_adjudication(
+                int(selected_id), project_id, user_id, str(selected_record_key), decision, rationale, reason
+            )
+            st.success(t("adjudication_saved"))
+            st.rerun()
+        except HumanReviewError as exc:
+            st.warning(str(exc))
+        except Exception:
+            logger.exception("Saving adjudication failed")
+            st.error(t("adjudication_save_failed"))
 
 
 def render_final_results(project_id: int, user_id: int) -> None:

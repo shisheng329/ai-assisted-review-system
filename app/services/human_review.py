@@ -348,3 +348,86 @@ def summarize_ai_human_comparison(rows: list[dict[str, Any]]) -> dict[str, int]:
         status = str(row.get("comparison_status") or "pending")
         summary[status if status in summary else "pending"] += 1
     return summary
+
+def get_adjudications(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+) -> dict[str, dict[str, Any]]:
+    run = _owned_review_run(human_review_run_id, project_id, user_id)
+    if run["status"] != "completed":
+        raise HumanReviewLockedError("Adjudication starts only after human review is complete.")
+    rows = db.fetch_all(
+        "SELECT * FROM adjudications WHERE human_review_run_id = ? ORDER BY id",
+        (human_review_run_id,),
+    )
+    return {str(row["record_key"]): dict(row) for row in rows}
+
+
+def get_conflicts_for_adjudication(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in get_ai_human_comparison(human_review_run_id, project_id, user_id)
+        if row["comparison_status"] in {"hard_conflict", "soft_conflict"}
+    ]
+
+
+def save_adjudication(
+    human_review_run_id: int,
+    project_id: int,
+    user_id: int,
+    record_key: str,
+    decision: str,
+    rationale: str,
+    exclusion_reason: str = "",
+) -> int:
+    run = _owned_review_run(human_review_run_id, project_id, user_id)
+    if run["status"] != "completed":
+        raise HumanReviewLockedError("Adjudication starts only after human review is complete.")
+    normalized_decision = str(decision or "").strip().lower()
+    if normalized_decision not in VALID_DECISIONS:
+        raise HumanReviewError("A valid adjudication decision is required.")
+    cleaned_rationale = str(rationale or "").strip()
+    if not cleaned_rationale:
+        raise HumanReviewError("Every adjudication requires a rationale.")
+    cleaned_reason = str(exclusion_reason or "").strip()
+    if normalized_decision == "exclude" and not cleaned_reason:
+        raise HumanReviewError("An exclusion reason is required for a final Exclude decision.")
+    conflict = next(
+        (
+            row
+            for row in get_conflicts_for_adjudication(human_review_run_id, project_id, user_id)
+            if str(row["record_key"]) == str(record_key)
+        ),
+        None,
+    )
+    if not conflict:
+        raise HumanReviewError("Only an AI-human conflict can be adjudicated.")
+    existing = db.fetch_one(
+        "SELECT id FROM adjudications WHERE human_review_run_id = ? AND record_key = ?",
+        (human_review_run_id, record_key),
+    )
+    if existing:
+        raise HumanReviewLockedError("Completed adjudications are immutable.")
+    now = utc_now_iso()
+    return db.execute(
+        """
+        INSERT INTO adjudications (
+            human_review_run_id, record_key, decision, exclusion_reason,
+            rationale, is_locked, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+        """,
+        (
+            human_review_run_id,
+            record_key,
+            normalized_decision,
+            cleaned_reason if normalized_decision == "exclude" else "",
+            cleaned_rationale,
+            now,
+            now,
+        ),
+    )

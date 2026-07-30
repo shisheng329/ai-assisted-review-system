@@ -1102,3 +1102,37 @@ MESSAGES["en"].update(
         "comparison_no_conflicts": "There are no AI-human decision conflicts.",
     }
 )
+MESSAGES["zh-CN"].update(
+    {
+        "no_completed_human_review": "暂无已完成的人工审核批次",
+        "no_completed_human_review_hint": "请先完成并锁定一个盲态人工审核批次。",
+        "select_human_review_for_adjudication": "选择人工审核批次",
+        "adjudication_progress": "已裁决 {completed}/{total}；剩余 {remaining}",
+        "select_conflict_record": "选择分歧记录",
+        "ai_rationale": "AI 判断理由",
+        "no_comment": "无评论",
+        "adjudication_locked": "该记录已完成裁决并锁定。",
+        "adjudication_decision": "裁决决定",
+        "adjudication_rationale": "裁决理由",
+        "save_adjudication": "保存并锁定裁决",
+        "adjudication_saved": "裁决已保存并锁定。",
+        "adjudication_save_failed": "裁决保存失败。",
+    }
+)
+MESSAGES["en"].update(
+    {
+        "no_completed_human_review": "No completed human review batch",
+        "no_completed_human_review_hint": "Complete and lock a blind human review batch first.",
+        "select_human_review_for_adjudication": "Select human review batch",
+        "adjudication_progress": "Adjudicated {completed}/{total}; {remaining} remaining",
+        "select_conflict_record": "Select conflict record",
+        "ai_rationale": "AI rationale",
+        "no_comment": "No comment",
+        "adjudication_locked": "This record has been adjudicated and locked.",
+        "adjudication_decision": "Adjudication decision",
+        "adjudication_rationale": "Adjudication rationale",
+        "save_adjudication": "Save and lock adjudication",
+        "adjudication_saved": "Adjudication saved and locked.",
+        "adjudication_save_failed": "Adjudication could not be saved.",
+    }
+)
