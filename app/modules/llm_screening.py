@@ -1152,7 +1152,7 @@ def _run_pending_screening_task(
     st.rerun()
 
 
-def render(project: dict[str, object], user: dict[str, object]) -> None:
+def _render_ai_prescreening(project: dict[str, object], user: dict[str, object]) -> None:
     project_id = int(project["id"])
     user_id = int(user["id"])
     prefix = _prefix(project_id)
@@ -1253,3 +1253,26 @@ def render(project: dict[str, object], user: dict[str, object]) -> None:
 
     _render_results(prefix, project_id, user_id, disabled=busy)
     _run_pending_screening_task(prefix, project_id, user_id, file_record, df, active_prompt)
+
+
+def render(project: dict[str, object], user: dict[str, object]) -> None:
+    from app.modules import human_review
+
+    project_id = int(project["id"])
+    user_id = int(user["id"])
+    ai_tab, human_tab, adjudication_tab, final_tab = st.tabs(
+        [
+            t("screening_tab_ai"),
+            t("screening_tab_human"),
+            t("screening_tab_adjudication"),
+            t("screening_tab_final"),
+        ]
+    )
+    with ai_tab:
+        _render_ai_prescreening(project, user)
+    with human_tab:
+        human_review.render_human_review(project_id, user_id)
+    with adjudication_tab:
+        human_review.render_adjudication(project_id, user_id)
+    with final_tab:
+        human_review.render_final_results(project_id, user_id)

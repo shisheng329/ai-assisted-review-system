@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import importlib
+
+import pandas as pd
+import pytest
+
+
+def _configure(monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_EDITION", "v2")
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "data-v2" / "app-v2.db"))
+    monkeypatch.setenv("UPLOADS_PATH", str(tmp_path / "uploads-v2"))
+    monkeypatch.setenv("EXPORTS_PATH", str(tmp_path / "exports-v2"))
+
+
+def _seed_completed_screening(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    db = importlib.import_module("app.services.db")
+    auth = importlib.import_module("app.services.auth")
+    projects = importlib.import_module("app.services.projects")
+    records = importlib.import_module("app.services.records")
+    storage = importlib.import_module("app.services.storage")
+    db.init_db()
+    user_id = auth.register_user("reviewer", "review@example.com", "pass123456")
+    project_id = projects.create_project(user_id, "Human Review", "")
+    dataframe = pd.DataFrame(
+        {
+            "Record-id": ["R1", "R2", "R3"],
+            "Title": ["One", "Two", "Three"],
+            "Abstract": ["Abstract one", "Abstract two", "Abstract three"],
+            "Author": ["A", "B", "C"],
+            "Publication Year": [2023, 2024, 2025],
+        }
+    )
+    saved = storage.save_data_bytes(
+        user_id,
+        project_id,
+        "source.csv",
+        dataframe.to_csv(index=False).encode("utf-8"),
+        purpose="screening",
+    )
+    data_file_id = int(saved["file_id"])
+    now = "2026-07-30T00:00:00+00:00"
+    run_id = db.execute(
+        """
+        INSERT INTO screening_runs (
+            project_id, user_id, data_file_id, config_json, status, total_records,
+            include_count, exclude_count, maybe_count, created_at, updated_at
+        ) VALUES (?, ?, ?, '{}', 'completed', 3, 1, 1, 1, ?, ?)
+        """,
+        (project_id, user_id, data_file_id, now, now),
+    )
+    decisions = ["include", "exclude", "maybe"]
+    for row_index, decision in enumerate(decisions):
+        db.execute(
+            """
+            INSERT INTO screening_results (
+                screening_run_id, row_index, record_id, title, decision, confidence,
+                primary_reason_code, rationale, dimensions_json, record_key
+            ) VALUES (?, ?, ?, ?, ?, 'high', 'NA', ?, '{}', ?)
+            """,
+            (
+                run_id,
+                row_index,
+                f"R{row_index + 1}",
+                ["One", "Two", "Three"][row_index],
+                decision,
+                f"AI rationale {row_index}",
+                records.make_record_key(data_file_id, row_index),
+            ),
+        )
+    return db, user_id, project_id, run_id
+
+
+def test_blind_review_hides_ai_and_restores_position(monkeypatch, tmp_path) -> None:
+    db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
+    blind = review.get_blind_review_records(review_run_id, project_id, user_id)
+    assert [row["title"] for row in blind] == ["One", "Two", "Three"]
+    forbidden = {"decision", "confidence", "rationale", "dimensions_json", "primary_reason_code"}
+    assert all(not forbidden.intersection(row) for row in blind)
+
+    review.update_review_position(review_run_id, project_id, user_id, 2)
+    assert review.get_human_review_run(review_run_id, project_id, user_id)["current_position"] == 2
+    assert db.fetch_one("SELECT id FROM human_review_runs WHERE id = ?", (review_run_id,))
+
+
+def test_human_review_autosave_completion_lock_and_new_batch(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    first_batch = review.create_human_review_run(project_id, user_id, screening_run_id)
+    records = review.get_blind_review_records(first_batch, project_id, user_id)
+
+    with pytest.raises(review.HumanReviewError):
+        review.save_human_review(first_batch, project_id, user_id, records[0]["record_key"], "exclude")
+    with pytest.raises(review.HumanReviewError):
+        review.complete_human_review_run(first_batch, project_id, user_id)
+
+    review.save_human_review(first_batch, project_id, user_id, records[0]["record_key"], "include", tags=["priority"])
+    review.save_human_review(
+        first_batch,
+        project_id,
+        user_id,
+        records[1]["record_key"],
+        "exclude",
+        exclusion_reason="Wrong population",
+    )
+    review.save_human_review(first_batch, project_id, user_id, records[2]["record_key"], "maybe", comment="Check later")
+    review.complete_human_review_run(first_batch, project_id, user_id)
+    assert review.get_human_review_run(first_batch, project_id, user_id)["status"] == "completed"
+    assert all(item["is_locked"] for item in review.get_human_reviews(first_batch, project_id, user_id).values())
+    with pytest.raises(review.HumanReviewLockedError):
+        review.save_human_review(first_batch, project_id, user_id, records[0]["record_key"], "maybe")
+
+    second_batch = review.create_human_review_run(project_id, user_id, screening_run_id)
+    assert second_batch != first_batch
+    assert review.get_human_review_run(second_batch, project_id, user_id)["status"] == "in_progress"
+
+
+def test_human_review_enforces_ownership(monkeypatch, tmp_path) -> None:
+    _db, user_id, project_id, screening_run_id = _seed_completed_screening(monkeypatch, tmp_path)
+    review = importlib.import_module("app.services.human_review")
+    auth = importlib.import_module("app.services.auth")
+    other_user_id = auth.register_user("other", "other@example.com", "pass123456")
+    review_run_id = review.create_human_review_run(project_id, user_id, screening_run_id)
+    with pytest.raises(review.HumanReviewNotFoundError):
+        review.get_blind_review_records(review_run_id, project_id, other_user_id)
