@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
 
 from app import session_state as ss
@@ -10,9 +12,9 @@ from app.services.projects import create_project, delete_project, list_projects,
 
 def _project_form(user_id: int, key_prefix: str, project: dict | None = None) -> None:
     with st.form(f"{key_prefix}_project_form", clear_on_submit=project is None):
-        name = st.text_input(t("project_name"), value=(project or {}).get("name", ""), key=f"{key_prefix}_name")
-        description = st.text_area(t("project_description"), value=(project or {}).get("description", ""), key=f"{key_prefix}_description")
-        submitted = st.form_submit_button(t("save") if project else t("create_project"), use_container_width=True)
+        name = st.text_input(t("project_name"), value=(project or {}).get("name", ""), key=f"{key_prefix}_name", placeholder=t("project_name_example"))
+        description = st.text_area(t("project_description"), value=(project or {}).get("description", ""), key=f"{key_prefix}_description", placeholder=t("project_description_hint"))
+        submitted = st.form_submit_button(t("save") if project else t("create_project"), type="primary", use_container_width=True)
     if not submitted:
         return
     if not name.strip():
@@ -40,27 +42,40 @@ def _open_project(project_id: int) -> None:
 def render(user: dict) -> None:
     user_id = int(user["id"])
     projects = list_projects(user_id)
-    ui.section_title(t("project_management"), f"{len(projects)}")
-
     if not projects:
-        ui.empty_state(t("no_projects_hint"), t("project_management_hint"))
-        _project_form(user_id, "create_first")
+        with st.container(key="first_project"):
+            ui.empty_state(t("no_projects_hint"), t("project_management_hint"))
+            _project_form(user_id, "create_first")
         return
 
-    action_col, spacer_col = st.columns([1.2, 5], vertical_alignment="center")
-    if action_col.button(t("new_project"), key="new_project_button", use_container_width=True):
+    heading, action_col = ui.grid_row("project_actions", 9)
+    with heading:
+        st.markdown(f"**{t('project_management')} · {len(projects)}**")
+    if action_col.button(t("new_project"), key="new_project_button", type="primary", icon=":material/add:", use_container_width=True):
         ss.set_value(ss.SHOW_CREATE_PROJECT, not ss.get(ss.SHOW_CREATE_PROJECT, False))
-    with spacer_col:
-        st.caption(t("project_management_hint"))
 
     if ss.get(ss.SHOW_CREATE_PROJECT, False):
         with st.expander(t("new_project"), expanded=True):
             _project_form(user_id, "create_project")
 
-    header = st.columns([1.6, 2.5, 1.4, 1.4, 2.1])
-    for col, label in zip(header, [t("project_name"), t("project_description"), t("created_at"), t("updated_at"), t("actions")]):
-        col.caption(label)
-    ui.row_separator()
+    if len(projects) > 1:
+        query = st.text_input(t("search_projects"), placeholder=t("search_projects"), label_visibility="collapsed").strip().casefold()
+        if query:
+            projects = [item for item in projects if query in f"{item['name']} {item['description'] or ''}".casefold()]
+            if not projects:
+                st.caption(t("no_match"))
+                return
+    with st.container(key="projects_table"):
+        _render_project_rows(user_id, projects)
+
+
+def _render_project_rows(user_id: int, projects: list[dict]) -> None:
+    widths = [3, 2, 2, 2, 3]
+    with st.container(key="projects_heading"):
+        header = st.columns(widths)
+        for col, label in zip(header, [t("project_name"), t("project_description"), t("created_at"), t("updated_at"), t("actions")]):
+            col.caption(label)
+        ui.row_separator()
 
     for project in projects:
         project_id = int(project["id"])
@@ -73,20 +88,24 @@ def render(user: dict) -> None:
             ui.row_separator()
             continue
 
-        row = st.columns([1.6, 2.5, 1.4, 1.4, 2.1], vertical_alignment="center")
-        row[0].markdown(f"**{project['name']}**")
+        row = st.columns(widths, vertical_alignment="center")
+        row[0].html(f"<strong>{escape(project['name'])}</strong>")
         row[1].caption(project["description"] or t("empty_description"))
-        row[2].caption(project["created_at"])
-        row[3].caption(project["updated_at"])
-        actions = row[4].columns(3)
+        for col, field in zip(row[2:4], ("created_at", "updated_at")):
+            col.html(
+                f'<time class="project-date" title="{escape(project[field])}">'
+                f'<span>{escape(t(field))} </span>{escape(ui.display_time(project[field]))}</time>'
+            )
+        actions = row[4].columns(2)
         if actions[0].button(t("open"), key=f"open_project_{project_id}", use_container_width=True):
             _open_project(project_id)
-        if actions[1].button(t("edit"), key=f"edit_project_{project_id}", use_container_width=True):
-            ss.set_value(ss.EDITING_PROJECT_ID, project_id)
-            st.rerun()
-        if actions[2].button(t("delete"), key=f"delete_project_{project_id}", use_container_width=True):
-            ss.set_value(ss.PENDING_DELETE_PROJECT_ID, project_id)
-            st.rerun()
+        with actions[1].popover(t("grid_actions"), use_container_width=True):
+            if st.button(t("edit"), key=f"edit_project_{project_id}", use_container_width=True):
+                ss.set_value(ss.EDITING_PROJECT_ID, project_id)
+                st.rerun()
+            if st.button(t("delete"), key=f"delete_project_{project_id}", use_container_width=True):
+                ss.set_value(ss.PENDING_DELETE_PROJECT_ID, project_id)
+                st.rerun()
 
         if ss.get(ss.PENDING_DELETE_PROJECT_ID) == project_id:
             st.warning(t("delete_project_confirm"))

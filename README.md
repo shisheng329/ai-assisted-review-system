@@ -1,4 +1,4 @@
-﻿# AI 驱动文献筛选与分析系统
+# AI 驱动文献筛选与分析系统
 
 一个基于 `Streamlit + SQLite` 的文献筛选与分析 SaaS Demo。系统支持多用户、多项目、题录数据导入、AI 辅助筛选、BERTopic 聚类分析、PDF 结构化提取和结果导出，适合范围综述、系统综述、证据图谱和课题组内部测试使用。
 
@@ -8,7 +8,7 @@
 - 多项目管理。
 - CSV/XLSX/XLS 题录数据导入。
 - 多数据文件管理和当前数据源切换。
-- AI 辅助文献筛选。
+- AI 辅助文献预筛选与题名摘要阶段的人机协同审核。
 - Prompt 草稿、AI 扩写、双语审阅和版本历史。
 - BERTopic 聚类分析。
 - 主题命名、主题解释和图表解读。
@@ -51,6 +51,74 @@ exports/
 ```
 
 这些目录已被 `.gitignore` 排除，不应提交到 GitHub。
+
+## V1 稳定版与 V2 人机协同版
+
+### V1 稳定基线
+
+V1 冻结在分支 `release/v1-stable` 和标签 `v1-stable-before-human-review`，继续使用原有运行目录与端口：
+
+```powershell
+git switch release/v1-stable
+streamlit run app/main.py --server.port 8502
+```
+
+V1 使用 `data/`、`uploads/`、`exports/`。不要在 V1 分支运行 V2 数据迁移。
+
+### V2 人机协同开发版
+
+V2 位于 `feature/v2-human-review`，题名摘要阶段新增：
+
+- AI 预筛选；
+- 批次完成前隐藏 AI 信息的人工盲态审核；
+- AI—人工一致、硬冲突和软冲突对比；
+- 不可覆盖的分歧裁决；
+- 确定性计算的题名摘要最终结果；
+- 最终结果与完整审计记录独立导出；
+- BERTopic 从最终结果、AI 预筛选结果或独立数据集取数。
+
+V2 使用独立数据库、文件目录和端口。PowerShell 启动示例：
+
+```powershell
+git switch feature/v2-human-review
+$env:APP_EDITION='v2'
+$env:DATABASE_PATH='data-v2/app-v2.db'
+$env:UPLOADS_PATH='uploads-v2'
+$env:EXPORTS_PATH='exports-v2'
+streamlit run app/main.py --server.port 8504
+```
+
+访问 `http://localhost:8504`。可复制 `deploy/v2.env.example` 作为部署环境变量参考。
+
+### 将 V1 数据复制到 V2
+
+迁移命令始终创建新的 V2 数据库，不会在 V1 数据库上原地迁移；源和目标相同时会拒绝执行：
+
+```powershell
+python scripts/migrate_v1_to_v2.py `
+  --source-db data/app.db `
+  --target-db data-v2/app-v2.db `
+  --source-uploads uploads `
+  --target-uploads uploads-v2 `
+  --source-exports exports `
+  --target-exports exports-v2
+```
+
+目标数据库或目标目录已经存在时，命令会停止，避免覆盖已有 V2 数据。迁移在复制后的 V2 数据库内以事务方式执行且可重复检查。
+
+### 独立部署与回退
+
+V1 和 V2 必须使用不同端口及独立 `DATABASE_PATH/UPLOADS_PATH/EXPORTS_PATH`。部署 V2 时不要复用 V1 的持久化卷。
+
+需要回到 V1 代码时：
+
+```powershell
+git switch release/v1-stable
+# 或从稳定标签创建恢复分支
+git switch -c restore-v1 v1-stable-before-human-review
+```
+
+代码回退不会自动删除或覆盖任何 V2 运行数据。
 
 ## Docker 运行（可选）
 
@@ -144,11 +212,11 @@ exports/                  # 本地导出文件，忽略提交
 
 ### 文献筛选
 
-用户填写综述主题、研究关键点、纳入标准、排除标准和筛选维度。系统支持 AI 扩写、跳过 AI 扩写、最终 Prompt 组装、双语审阅、Prompt 版本保存和筛选结果导出。
+用户填写结构化综述配置、纳入与排除标准和筛选维度。系统支持 AI 扩写、最终 Prompt 组装、双语对照、Prompt 版本保存和 AI 预筛选。V2 在此基础上提供盲态人工审核、人机对比、冲突裁决、题名摘要最终结果及完整审计导出。
 
 ### BERTopic 聚类
 
-聚类分析可继承已完成筛选结果，也可上传新的聚类数据集。BERTopic 主流程不依赖 LLM；LLM 仅用于主题命名、主题解释和图表解读。
+V2 聚类分析可使用题名摘要最终结果、仅 AI 预筛选结果或独立上传的数据集。最终结果和 AI 预筛选来源会明确标注分析边界，独立上传文件标记为 `topic_analysis` 且不进入人工审核。BERTopic 主流程不依赖 LLM；LLM 仅用于主题命名、主题解释和图表解读。
 
 ### PDF 提取
 
@@ -156,18 +224,18 @@ exports/                  # 本地导出文件，忽略提交
 
 ## 当前开发状态
 
-当前系统核心流程已经具备用户和项目基础能力、数据接入和多文件管理、AI 文献筛选、BERTopic 聚类分析、PDF 模板提取、本地和在线部署文档。
+V1 已冻结为稳定基线。V2 已完成 AI 题名摘要预筛选、盲态人工审核、人机对比、冲突裁决、最终结果与 BERTopic 来源衔接，当前进入页面显示逻辑和交互体验统一优化阶段。
 
-最近一次代码清理已完成 session 过期校验、API 配置事务化、PDF 全失败状态、删除数据文件清理派生结果、BERTopic 来源稳定 key 和样式整理。
+仓库已建立 pytest 自动化测试，覆盖运行目录隔离、数据库迁移、记录身份、人工审核工作流、BERTopic 来源、PDF 独立性和主要 session state。当前工作区仍有尚未提交的 V2 修复，接手前应先阅读 `CODEX_HANDOFF.md` 并检查 Git 状态。
 
 ## 后续计划
 
 - 用真实样例数据做完整端到端验收。
-- 补充自动化测试。
+- 按实际回归风险继续补充自动化测试和逐页人工验收。
 - 评估 API Key 加密或外部密钥管理。
 - 长期多人使用前评估 PostgreSQL 和对象存储。
 - 评估后台任务队列，用于长时间筛选、聚类和 PDF 提取。
-- 统一应用主题与 `.streamlit/config.toml` 的主题设置。
+- 统一 V2 页面宽度、卡片滚动、表单状态和响应式视觉。
 
 ## 注意事项
 
@@ -175,4 +243,4 @@ exports/                  # 本地导出文件，忽略提交
 - `data/`、`uploads/`、`exports/` 是运行数据目录，不属于代码仓库内容。
 - SQLite 适合早期小规模测试；长期多人在线使用建议升级到 PostgreSQL。
 - Streamlit Community Cloud 的本地文件不保证长期持久化，只适合测试部署。
-- 后续开发前建议先阅读 `PROJECT_CONTEXT.md`、`TODO.md`、`开发记录.md` 和 `plans/test list.md`。
+- 后续开发前先阅读 `CODEX_HANDOFF.md`、`PROJECT_CONTEXT.md`、`TODO.md` 和 `README.md`；`开发记录.md` 为本地内部记录。

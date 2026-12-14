@@ -60,9 +60,11 @@ def _set_pdf_selection(prefix: str, available_ids: list[int], selected_ids: list
 def _render_pdf_results(project_id: int, user_id: int, disabled: bool = False) -> None:
     runs = list_pdf_runs(project_id, user_id)
     if not runs:
+        ui.empty_state(t("work_empty"), t("work_empty_help"))
         return
     ui.section_title(t("pdf_results"))
-    selected_run = st.selectbox(
+    source, download = ui.grid_row("pdf_results", 8, align="bottom")
+    selected_run = source.selectbox(
         t("pdf_run"),
         runs,
         format_func=lambda item: f"#{item['id']} | {item['created_at']} | {item['status']}",
@@ -78,7 +80,7 @@ def _render_pdf_results(project_id: int, user_id: int, disabled: bool = False) -
         try:
             output_path = require_existing_path(selected_run["output_path"])
             with output_path.open("rb") as fh:
-                st.download_button(t("export_results"), data=fh.read(), file_name=output_path.name, mime="text/csv")
+                download.download_button(t("export_results"), data=fh.read(), file_name=output_path.name, mime="text/csv", use_container_width=True)
         except ManagedFileMissingError:
             logger.exception("PDF extraction output file is missing for run_id=%s", selected_run["id"])
             st.warning(t("result_file_missing"))
@@ -90,8 +92,10 @@ def _render_pdf_selection(prefix: str, pdf_files: list[dict], disabled: bool = F
     selected_pdf_ids = [file_id for file_id in st.session_state.get(f"{prefix}_selected_pdf_ids", []) if file_id in file_map]
     st.session_state[f"{prefix}_selected_pdf_ids"] = selected_pdf_ids
 
-    ui.section_title(t("pdf_selection_for_run"), t("selected_pdf_files_hint"))
-    select_col, clear_col = st.columns(2)
+    with st.container(key="pdf_bulk_select"):
+        heading, select_col, clear_col = st.columns([2.4, 1, 1], vertical_alignment="center")
+    with heading:
+        ui.section_title(t("work_pdf_list"))
     if select_col.button(t("select_all"), key=f"{prefix}_select_all_pdf", use_container_width=True, disabled=disabled):
         _set_pdf_selection(prefix, available_ids, available_ids)
         st.rerun()
@@ -135,14 +139,17 @@ def _render_pdf_delete_list(project_id: int, user_id: int, prefix: str, pdf_file
             f"{prefix}_pending_delete_pdf_ids",
         )
 
-    ui.section_title(t("pdf_delete_list"))
+    heading, actions = ui.grid_row("pdf_files", 8)
+    with heading:
+        ui.section_title(t("pdf_delete_list"))
     delete_ids: list[int] = []
     with ui.fixed_list_container(height=220, hint=t("scroll_more_hint")):
         for file in pdf_files:
             file_id = int(file["id"])
             if st.checkbox(file["filename"], key=f"{prefix}_delete_pdf_candidate_{file_id}", disabled=disabled):
                 delete_ids.append(file_id)
-    if st.button(
+    menu = actions.popover(t("grid_actions"), disabled=disabled, use_container_width=True)
+    if menu.button(
         t("delete_selected_files"),
         key=f"{prefix}_delete_selected_pdf_button",
         use_container_width=True,
@@ -161,6 +168,12 @@ def _show_task_notice(prefix: str) -> None:
         else:
             st.error(message)
     failures = st.session_state.pop(f"{prefix}_task_failures", [])
+    if failures:
+        with st.expander(t("work_failures").format(count=len(failures))):
+            _show_failures(failures)
+
+
+def _show_failures(failures: list[dict]) -> None:
     for failure in failures:
         st.warning(
             t("pdf_file_failed").format(
@@ -214,6 +227,7 @@ def _run_pending_extraction_task(prefix: str, project_id: int, user_id: int) -> 
             t("pdf_summary").format(success=result["success_count"], failed=result["failed_count"]),
         )
         st.session_state[f"{prefix}_task_failures"] = list(result.get("failures") or [])
+        st.session_state[f"{prefix}_open_section"] = "history"
     except Exception:
         logger.exception("PDF extraction failed for project_id=%s user_id=%s", project_id, user_id)
         st.session_state[f"{prefix}_task_notice"] = ("error", t("pdf_extraction_failed"))
@@ -224,27 +238,9 @@ def _run_pending_extraction_task(prefix: str, project_id: int, user_id: int) -> 
     st.rerun()
 
 
-def render(project: dict, user: dict) -> None:
-    project_id = int(project["id"])
-    user_id = int(user["id"])
-    prefix = f"pdf_{project_id}"
-    _ensure_state(project_id)
-    busy = ss.is_busy()
-    _show_task_notice(prefix)
-    api_config = get_active_api_config(user_id)
-
-    templates = list_pdf_templates(project_id, user_id)
-    active_template = get_active_template(project_id, user_id)
-    if active_template and st.session_state[f"{prefix}_selected_template_id"] is None:
-        st.session_state[f"{prefix}_selected_template_id"] = int(active_template["id"])
-    template_map = {int(item["id"]): item for item in templates}
-    selected_template_id = st.session_state.get(f"{prefix}_selected_template_id")
-    selected_template = template_map.get(selected_template_id) or active_template
-    if selected_template:
-        st.session_state[f"{prefix}_selected_template_id"] = int(selected_template["id"])
-
-    ui.section_title(t("pdf_step_template"))
-    ui.upload_hint(t("upload_drag_hint"), f"{t('pdf_template_hint')} {t('upload_template_hint_short')}")
+def _upload_template(prefix: str, project_id: int, user_id: int, busy: bool) -> None:
+    ui.section_title(t("work_pdf_new_template"))
+    st.caption(t("work_pdf_template_hint"))
     template_upload = st.file_uploader(
         t("template_upload"),
         accept_multiple_files=False,
@@ -252,59 +248,84 @@ def render(project: dict, user: dict) -> None:
         label_visibility="collapsed",
         disabled=busy,
     )
-    if template_upload is not None:
-        if not _valid_suffix(template_upload.name, TEMPLATE_SUFFIXES):
+    st.session_state[f"{prefix}_pending_template_upload"] = None
+    if template_upload is None:
+        return
+    if not _valid_suffix(template_upload.name, TEMPLATE_SUFFIXES):
+        st.error(t("template_upload_failed"))
+    else:
+        try:
+            template_bytes = template_upload.getvalue()
+            template_token = f"{template_upload.name}:{len(template_bytes)}"
+            if template_token != st.session_state[f"{prefix}_handled_template_token"]:
+                preview_df = read_dataframe_bytes(template_upload.name, template_bytes)
+                st.session_state[f"{prefix}_pending_template_upload"] = {
+                    "name": template_upload.name,
+                    "bytes": template_bytes,
+                    "fields": list(preview_df.columns),
+                    "preview": preview_df.head(5).fillna("").to_dict(orient="records"),
+                    "token": template_token,
+                }
+            else:
+                st.caption(t("work_duplicate_template"))
+        except Exception:
+            logger.exception("Template upload failed for project_id=%s filename=%s", project_id, template_upload.name)
             st.error(t("template_upload_failed"))
-        else:
-            try:
-                template_bytes = template_upload.getvalue()
-                template_token = f"{template_upload.name}:{len(template_bytes)}"
-                if template_token != st.session_state[f"{prefix}_handled_template_token"]:
-                    preview_df = read_dataframe_bytes(template_upload.name, template_bytes)
-                    st.session_state[f"{prefix}_pending_template_upload"] = {
-                        "name": template_upload.name,
-                        "bytes": template_bytes,
-                        "preview": preview_df.head(5).fillna("").to_dict(orient="records"),
-                        "token": template_token,
-                    }
-            except Exception:
-                logger.exception("Template upload failed for project_id=%s filename=%s", project_id, template_upload.name)
-                st.error(t("template_upload_failed"))
 
     pending_template = st.session_state.get(f"{prefix}_pending_template_upload")
     if pending_template:
-        pending_preview = pending_template["preview"]
-        st.dataframe(
-            pending_preview,
-            use_container_width=True,
-            column_config=ui.dataframe_column_config(pending_preview[0].keys() if pending_preview else []),
-        )
-        if st.button(t("save_template"), key=f"{prefix}_save_template_button", use_container_width=True, disabled=busy):
+        heading, save = ui.grid_row("pdf_template", 8)
+        with heading:
+            ui.section_title(t("template_preview"), pending_template["name"])
+        st.text(" · ".join(map(str, pending_template["fields"])))
+        if pending_template["preview"]:
+            st.dataframe(
+                pending_template["preview"], use_container_width=True,
+                column_config=ui.dataframe_column_config(pending_template["fields"]),
+            )
+        if save.button(t("save_template"), type="primary", key=f"{prefix}_save_template_button", use_container_width=True, disabled=busy):
             try:
                 saved = save_template_bytes(user_id, project_id, pending_template["name"], pending_template["bytes"])
                 st.session_state[f"{prefix}_handled_template_token"] = pending_template["token"]
                 st.session_state[f"{prefix}_pending_template_upload"] = None
                 st.session_state[f"{prefix}_template_upload_nonce"] += 1
                 st.session_state[f"{prefix}_selected_template_id"] = int(saved["template_id"])
-                st.success(t("success_saved"))
+                st.session_state[f"{prefix}_open_section"] = "run"
+                st.session_state[f"{prefix}_task_notice"] = ("success", t("success_saved"))
                 st.rerun()
             except Exception:
                 logger.exception("Saving PDF template failed for project_id=%s", project_id)
                 st.error(t("template_upload_failed"))
 
-    ui.section_title(t("manage_templates"))
-    if templates:
-        chosen_template_id = st.selectbox(
-            t("select_template"),
-            options=[int(item["id"]) for item in templates],
-            index=[int(item["id"]) for item in templates].index(int(st.session_state[f"{prefix}_selected_template_id"])) if st.session_state[f"{prefix}_selected_template_id"] in template_map else 0,
-            format_func=lambda template_id: template_map[template_id]["filename"],
-            key=f"{prefix}_template_selectbox",
-            disabled=busy,
-        )
-        st.session_state[f"{prefix}_selected_template_id"] = chosen_template_id
-        selected_template = template_map[chosen_template_id]
-        template_action_col1, template_action_col2 = st.columns(2)
+
+def _choose_template(prefix: str, project_id: int, user_id: int, busy: bool) -> dict | None:
+    templates = list_pdf_templates(project_id, user_id)
+    if not templates:
+        return None
+    active = get_active_template(project_id, user_id)
+    template_map = {int(item["id"]): item for item in templates}
+    selected = st.session_state.get(f"{prefix}_selected_template_id")
+    if selected not in template_map:
+        selected = int(active["id"]) if active else next(iter(template_map))
+    active_id = int(active["id"]) if active else None
+    ids = list(template_map)
+    chosen = st.selectbox(
+        t("select_template"), ids, index=ids.index(selected),
+        format_func=lambda key: template_map[key]["filename"] + (f" · {t('work_pdf_active')}" if key == active_id else ""),
+        key=f"{prefix}_template_selectbox", disabled=busy,
+    )
+    st.session_state[f"{prefix}_selected_template_id"] = chosen
+    return template_map[chosen]
+
+
+def _manage_templates(prefix: str, project_id: int, user_id: int, busy: bool, selected_template: dict | None) -> None:
+    if selected_template:
+        chosen_template_id = int(selected_template["id"])
+        use, actions = ui.grid_row("pdf_management", 6)
+        template_action_col1, template_action_col2 = actions.columns([2, 1])
+        if use.button(t("work_pdf_use_template"), type="primary", use_container_width=True, disabled=busy):
+            st.session_state[f"{prefix}_open_section"] = "run"
+            st.rerun()
         if template_action_col1.button(
             t("save_and_activate"),
             key=f"{prefix}_activate_template",
@@ -312,40 +333,38 @@ def render(project: dict, user: dict) -> None:
             disabled=busy,
         ):
             set_active_template(project_id, user_id, chosen_template_id)
-            st.success(t("success_saved"))
+            st.session_state[f"{prefix}_task_notice"] = ("success", t("success_saved"))
             st.rerun()
-        if template_action_col2.button(
+        menu = template_action_col2.popover(t("grid_actions"), disabled=busy, use_container_width=True)
+        if menu.button(
             t("delete_template"),
             key=f"{prefix}_delete_template",
             use_container_width=True,
             disabled=busy,
         ):
-            delete_pdf_template(project_id, user_id, chosen_template_id)
-            st.session_state[f"{prefix}_selected_template_id"] = None
-            st.success(t("success_saved"))
-            st.rerun()
-    else:
-        ui.empty_state(t("no_templates"), t("template_upload"))
+            def remove_selected_template() -> None:
+                delete_pdf_template(project_id, user_id, chosen_template_id)
+                st.session_state[f"{prefix}_selected_template_id"] = None
 
-    preview_payload = pending_template["preview"] if pending_template else None
-    preview_name = pending_template["name"] if pending_template else ""
-    if preview_payload is None and selected_template:
-        preview_payload = json_loads(selected_template["preview_json"], [])
-        preview_name = selected_template["filename"]
-    if preview_payload is not None:
-        ui.section_title(t("template_preview"))
-        st.caption(preview_name)
-        preview_columns = preview_payload[0].keys() if preview_payload else []
-        st.dataframe(
-            preview_payload,
-            use_container_width=True,
-            column_config=ui.dataframe_column_config(preview_columns),
-        )
-    else:
-        ui.empty_state(t("upload_template_first"), t("template_upload"))
+            ui.confirm_dialog(
+                t("confirm_delete_title"),
+                t("confirm_template_name").format(name=selected_template["filename"]),
+                t("confirm_delete"), t("cancel"), remove_selected_template,
+                f"{prefix}_confirm_delete_template_{chosen_template_id}",
+            )
 
-    ui.section_title(t("pdf_step_files"))
-    ui.upload_hint(t("upload_drag_hint"), t("upload_pdf_hint"))
+        with st.expander(t("template_preview")):
+            preview = json_loads(selected_template["preview_json"], [])
+            fields = json_loads(selected_template["columns_json"], [])
+            st.caption(" · ".join(map(str, fields)))
+            if preview:
+                st.dataframe(preview, use_container_width=True, column_config=ui.dataframe_column_config(fields))
+    _upload_template(prefix, project_id, user_id, busy)
+
+
+def _upload_pdfs(prefix: str, project_id: int, user_id: int, busy: bool, *, compact: bool = False) -> None:
+    if not compact:
+        ui.section_title(t("work_pdf_upload"), t("upload_pdf_hint"))
     pdf_uploads = st.file_uploader(
         t("pdf_upload"),
         accept_multiple_files=True,
@@ -365,20 +384,72 @@ def render(project: dict, user: dict) -> None:
                     existing_ids = st.session_state.get(f"{prefix}_selected_pdf_ids", [])
                     st.session_state[f"{prefix}_selected_pdf_ids"] = sorted(set(existing_ids + saved_ids))
                     st.session_state[f"{prefix}_handled_pdf_upload_token"] = upload_token
-                    st.success(t("success_saved"))
+                    st.session_state[f"{prefix}_task_notice"] = ("success", t("success_saved"))
                     st.rerun()
                 except Exception:
                     logger.exception("PDF upload failed for project_id=%s", project_id)
                     st.error(t("pdf_upload_failed"))
 
-    pdf_files = get_project_pdf_files(project_id, user_id)
-    if pdf_files:
-        selected_pdf_ids = _render_pdf_selection(prefix, pdf_files, disabled=busy)
-    else:
-        selected_pdf_ids = []
-        ui.empty_state(t("no_pdf_files"), t("pdf_upload"))
 
-    ui.section_title(t("start_extraction"))
+def render(project: dict, user: dict) -> None:
+    project_id = int(project["id"])
+    user_id = int(user["id"])
+    prefix = f"pdf_{project_id}"
+    _ensure_state(project_id)
+    busy = ss.is_busy()
+    _show_task_notice(prefix)
+    api_config = get_active_api_config(user_id)
+    section = ui.switch_view(prefix, t("task_views"), {
+        "run": t("work_extract"), "history": t("work_extracted"),
+        "templates": t("work_templates"), "files": t("work_files"),
+    }, disabled=busy)
+    if section == "history":
+        _render_pdf_results(project_id, user_id, disabled=busy)
+        return
+    if section == "files":
+        _upload_pdfs(prefix, project_id, user_id, busy)
+        pdf_files = get_project_pdf_files(project_id, user_id)
+        if pdf_files:
+            _render_pdf_delete_list(project_id, user_id, prefix, pdf_files, disabled=busy)
+        else:
+            ui.empty_state(t("work_pdf_none"), t("work_pdf_empty_help"))
+        return
+
+    if section == "templates":
+        selected_template = _choose_template(prefix, project_id, user_id, busy)
+        _manage_templates(prefix, project_id, user_id, busy, selected_template)
+        return
+
+    st.caption(t("pdf_flow"))
+    if not api_config:
+        ui.go_button("profile", t("go_api"), "pdf_setup_model", primary=False)
+    pdf_files = get_project_pdf_files(project_id, user_id)
+    with st.container(key="pdf_setup"):
+        setup, files = st.columns([1, 1.2], gap="medium")
+        with setup:
+            selected_template = _choose_template(prefix, project_id, user_id, busy)
+            if selected_template:
+                fields = json_loads(selected_template["columns_json"], [])
+                with st.expander(t("work_pdf_columns") + f" · {len(fields)}"):
+                    st.text(" · ".join(map(str, fields)))
+                if pdf_files:
+                    with st.expander(t("work_pdf_upload")):
+                        st.caption(t("upload_pdf_hint"))
+                        _upload_pdfs(prefix, project_id, user_id, busy, compact=True)
+                else:
+                    _upload_pdfs(prefix, project_id, user_id, busy)
+            else:
+                _upload_template(prefix, project_id, user_id, busy)
+        with files:
+            if pdf_files:
+                selected_pdf_ids = _render_pdf_selection(prefix, pdf_files, disabled=busy)
+            else:
+                selected_pdf_ids = []
+                if not selected_template:
+                    _upload_pdfs(prefix, project_id, user_id, busy)
+                else:
+                    ui.empty_state(t("work_pdf_none"), t("upload_pdf_hint"))
+
     template_ready = selected_template is not None
     pdf_ready = bool(selected_pdf_ids)
     extraction_running = busy or bool(st.session_state.get(f"{prefix}_extraction_running"))
@@ -391,26 +462,28 @@ def render(project: dict, user: dict) -> None:
         disabled_reasons.append(t("select_pdf_first"))
     if extraction_running:
         disabled_reasons.append(t("pdf_task_running"))
-    if disabled_reasons:
-        st.info(t("pdf_start_disabled_reasons").format(reasons="; ".join(disabled_reasons)))
+    with ui.action_bar():
+        summary, start = st.columns([2.5, 1.15], vertical_alignment="center")
+        if disabled_reasons:
+            summary.caption(" · ".join(disabled_reasons))
+        else:
+            confirmation = t("pdf_ready_preview").format(
+                name=selected_template["filename"], count=len(selected_pdf_ids), model=api_config["model_name"]
+            )
+            summary.caption(f"{confirmation}  \n{t('pdf_source_expect')}")
 
-    start_disabled = bool(disabled_reasons)
-    if st.button(t("start_extraction"), use_container_width=True, disabled=start_disabled):
-        task_id = ss.begin_task("pdf_extraction", project_id, "pdf_extraction", t("extraction_in_progress"))
-        if task_id:
-            st.session_state[f"{prefix}_extraction_running"] = True
-            st.session_state[f"{prefix}_pending_extraction_task"] = {
-                "task_id": task_id,
-                "phase": "run",
-                "template_id": int(selected_template["id"]),
-                "columns": json_loads(selected_template["columns_json"], []),
-                "pdf_ids": list(selected_pdf_ids),
-            }
-            st.rerun()
+        start_disabled = bool(disabled_reasons)
+        if start.button(t("start_extraction"), type="primary", use_container_width=True, disabled=start_disabled):
+            task_id = ss.begin_task("pdf_extraction", project_id, "pdf_extraction", t("extraction_in_progress"))
+            if task_id:
+                st.session_state[f"{prefix}_extraction_running"] = True
+                st.session_state[f"{prefix}_pending_extraction_task"] = {
+                    "task_id": task_id,
+                    "phase": "run",
+                    "template_id": int(selected_template["id"]),
+                    "columns": json_loads(selected_template["columns_json"], []),
+                    "pdf_ids": list(selected_pdf_ids),
+                }
+                st.rerun()
 
-    _render_pdf_results(project_id, user_id, disabled=busy)
-
-    if pdf_files:
-        st.divider()
-        _render_pdf_delete_list(project_id, user_id, prefix, pdf_files, disabled=busy)
     _run_pending_extraction_task(prefix, project_id, user_id)

@@ -1,72 +1,53 @@
-﻿# TODO：AI 驱动文献筛选与分析系统
+# TODO：AI 驱动文献筛选与分析系统
 
-> 本文件用于后续开发接续。任务按状态分类，避免把已完成和未完成内容混在一起。
+> 当前阶段已经从大型功能建设进入 V2 页面显示逻辑与交互体验统一优化。开始任务前先阅读 `CODEX_HANDOFF.md`。
 
-## 已完成
+## Repository / Handoff Risks
 
-| 任务内容 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| 多用户注册、登录、退出和 session 机制 | 已完成，session 已增加过期校验 | `app/main.py`、`app/services/auth.py`、`app/services/db.py` | 高 | 否 |
-| 多项目管理 | 已完成基础能力 | `app/modules/project_list.py`、`app/services/projects.py` | 高 | 否 |
-| 数据文件上传、校验、预览、激活和删除 | 已完成；删除时已清理关联派生结果 | `app/modules/data_input.py`、`app/services/storage.py` | 高 | 否 |
-| API 配置库和多供应商支持 | 已完成基础能力；保存 active 配置已事务化 | `app/modules/profile.py`、`app/services/llm.py`、`app/services/provider_catalog.py` | 高 | 否 |
-| Prompt 草稿、AI 扩写、双语审阅和 Prompt 版本 | 已完成主要流程 | `app/modules/llm_screening.py`、`app/services/screening.py`、`app/services/prompting.py` | 高 | 否 |
-| 文献筛选运行与结果导出 | 已完成主要流程 | `app/services/screening.py`、`app/modules/llm_screening.py` | 高 | 否 |
-| BERTopic 聚类、主题命名、主题解释和图表解读 | 已完成主要流程；来源选择已改为稳定 key | `app/modules/bertopic_analysis.py`、`app/services/bertopic_service.py` | 高 | 否 |
-| PDF 模板提取 | 已完成主要流程；全失败任务会标记为 `failed` | `app/modules/pdf_extraction.py`、`app/services/pdf_service.py`、`app/services/storage.py` | 高 | 否 |
-| 阿里云非 Docker 部署文档 | 已完成 | `deploy/README.md`、`deploy/ALIYUN_39.105.174.183.md`、`deploy/scripts/` | 中 | 否 |
-| Streamlit Cloud 测试部署文档和配置 | 已完成 | `deploy/STREAMLIT_CLOUD.md`、`.streamlit/config.toml` | 中 | 否 |
-| 最近 7 项代码清理修复 | 已完成并已提交为 `99c536b Fix code cleanup issues` | `app/main.py`、`app/ui.py`、`app/services/*`、`app/modules/*` | 高 | 否 |
+- `feature/v2-human-review` 当前比远端领先 2 个提交。
+- 当前存在未提交且不可丢失的功能修复、测试和交接文档。
+- 不得在 dirty worktree 下切换到 `release/v1-stable`。
+- 不得执行 `git reset`、`git checkout`、`git clean` 或回滚既有改动。
+- V1 必须从稳定分支或标签启动，不能只在 V2 分支修改端口来冒充 V1。
+- V1/V2 必须使用独立数据库、上传目录、导出目录和端口。
+- 当前未提交工作只存在本地，存在丢失风险；是否拆分提交由用户后续明确决定。
+- `开发记录.md` 是本地内部记录，默认不进入公开提交。
 
-## 正在进行
+## Product TODO
 
-| 任务内容 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| 项目上下文文档整理 | 正在进行，本次创建 `PROJECT_CONTEXT.md`、`TODO.md`、`README.md`、`开发记录.md` | 根目录 Markdown 文档 | 高 | 否 |
-| README 正式化与中文可读性整理 | 正在进行，保留原有运行/部署信息并重写为 GitHub 友好格式 | `README.md` | 高 | 否 |
+### P0
 
-## 待完成
+当前未发现已经确认的产品 P0 问题。
 
-| 任务内容 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| 真实端到端手动验收 | 待完成，需要用真实或样例数据逐页验证 | 全系统 | 高 | 否 |
-| 自动化测试补充 | 待完成，目前主要依赖手动验证和轻量静态检查 | `app/services/`、可能新增 `tests/` | 高 | 是 |
-| 长期多人使用的数据层升级评估 | 待完成，当前仍为 SQLite | `app/services/db.py`、部署配置 | 中 | 是 |
-| API Key 加密或外部密钥管理 | 待完成，当前 API Key 存入 SQLite | `app/services/llm.py`、`app/modules/profile.py`、部署环境 | 高 | 是 |
-| 运行日志和错误追踪 | 待完成，目前缺少系统化日志 | 全系统、部署脚本 | 中 | 是 |
-| 后台任务队列 | 待完成，筛选、BERTopic、PDF 提取仍在 Streamlit 交互流程中执行 | `app/services/screening.py`、`app/services/bertopic_service.py`、`app/services/pdf_service.py` | 中 | 是 |
-| 管理员能力和用户配额 | 待完成，当前没有管理员后台 | 新增模块，待设计 | 低 | 是 |
-| 部署矩阵整理 | 待完成，需要明确本地、Docker、阿里云、Streamlit Cloud 的适用边界 | `README.md`、`deploy/` | 中 | 否 |
+### P1
 
-## 需要我确认
+- 人工审核“下一条”状态修复需要浏览器连续前进、后退人工复验。
+- BERTopic 中文导出文件名修复需要使用真实 completed run 重新导出验证。
+- V1 到 V2 迁移在数据库复制后失败时可能遗留目标 uploads/exports 目录，需要完善失败清理或记录安全恢复步骤。
+- 使用脱敏或样例数据完成一次 V2 端到端人工验收：AI 预筛选、盲态审核、对比、裁决、最终结果和 BERTopic 来源。
+- 逐页核对中英文界面，不允许缺失 key 或两种语言业务含义不一致。
 
-| 任务内容 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| 是否继续以绿色主题作为最终 UI 规则 | 待确认；代码全局 CSS 偏绿色 | `app/ui.py` | 中 | 是 |
-| `.streamlit/config.toml` 的蓝色主题是否改成绿色 | 待确认；当前 `.streamlit` 配置偏蓝，应用 CSS 偏绿 | `.streamlit/config.toml`、`app/ui.py` | 中 | 是 |
-| README 标题使用中文还是英文项目名 | 待确认；当前 README 使用中文主标题和英文技术名词 | `README.md` | 低 | 是 |
-| Streamlit Cloud 是否只定位为测试部署 | 建议确认为测试部署，不作为正式生产 | `deploy/STREAMLIT_CLOUD.md`、`README.md` | 高 | 是 |
-| 是否将历史目标中的顶部固定导航纳入后续开发 | 待确认；当前代码使用 sidebar 导航 | `app/main.py`、`app/ui.py` | 中 | 是 |
+### P2
 
-## 可能存在问题或风险
+- 统一 V2 页面最大宽度、左右留白和响应式断点。
+- 统一卡片高度、固定结果框和内部滚动逻辑。
+- 统一展开、折叠、查看和收起行为。
+- 梳理表单新建、保存、载入、修改和重置时的 session state。
+- 优化页面信息层级和固定操作区。
+- 提高人工审核连续操作效率和当前位置反馈。
+- 优化 AI/人工分歧裁决的左右对照布局。
+- 统一空状态、加载状态、成功状态和错误状态。
+- 评估 SQLite 在长期多人使用场景中的替代方案。
+- 评估 API Key 加密或外部密钥管理。
+- 评估长时间任务的后台队列和跨会话运行状态。
+- 后续依赖升级时处理 protobuf 面向 Python 3.14 的弃用警告。
+- 处理本地 `.codex_tmp/pytest-v2-phase1/` 权限警告，但不得盲目删除目录。
 
-| 风险 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| SQLite 不适合长期多人高并发 | 当前仍使用 SQLite | `app/services/db.py`、部署配置 | 高 | 是 |
-| Streamlit Community Cloud 本地文件持久性有限 | 已在部署文档中提示 | `deploy/STREAMLIT_CLOUD.md` | 高 | 否 |
-| API Key 当前落库 | 功能可用，但长期使用需要加密或外部密钥管理 | `api_configs`、`app/services/llm.py` | 高 | 是 |
-| BERTopic 依赖较重 | 小配置云环境可能运行慢或失败 | `requirements.txt`、`app/services/bertopic_service.py` | 中 | 否 |
-| 本地存在被忽略的测试数据库/日志文件 | 不影响 Git，但需要避免误提交 | `.gitignore`、根目录本地文件 | 中 | 否 |
-| 目标文档与当前实现可能不完全一致 | `plans/test list.md` 是目标手册，不等于所有功能都已完全实现 | `plans/test list.md`、当前代码 | 中 | 否 |
+## 下一阶段工作方式
 
-## 后续优化建议
-
-| 建议 | 当前状态 | 涉及文件 | 优先级 | 是否需要确认 |
-| --- | --- | --- | --- | --- |
-| SQLite 迁移到 PostgreSQL | 建议长期多人使用前评估 | `app/services/db.py`、部署配置 | 高 | 是 |
-| 上传和导出文件迁移到对象存储 | 建议与 PostgreSQL 一起评估 | `app/services/storage.py` | 高 | 是 |
-| API Key 加密存储 | 建议优先级较高 | `app/services/llm.py` | 高 | 是 |
-| 增加后台任务队列 | 可改善长任务稳定性 | 筛选、BERTopic、PDF 服务 | 中 | 是 |
-| 增加系统化测试清单和自动化测试 | 建议逐步补充 | `tests/`、`plans/test list.md` | 高 | 是 |
-| 统一部署文档和 README 的部署矩阵 | 建议保持 README 简洁，细节放 `deploy/` | `README.md`、`deploy/` | 中 | 否 |
-| 统一 `.streamlit` 主题和应用 CSS 主题 | 待确认后执行 | `.streamlit/config.toml`、`app/ui.py` | 低 | 是 |
+1. 用户提供当前 V2 页面截图、问题说明和必要的 Figma 原型。
+2. 修改前检查 `git status`、`git diff` 和相关页面代码。
+3. 一次只修改明确页面和相关公共 UI helper。
+4. 不修改 V1，不扩展大型功能，不重构核心业务。
+5. 每个页面修改后执行语法、针对性测试和页面验收。
+6. 未经用户明确要求，不提交或推送 Git。

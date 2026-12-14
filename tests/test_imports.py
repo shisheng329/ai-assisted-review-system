@@ -13,6 +13,7 @@ def test_core_modules_import_without_heavy_bertopic_worker() -> None:
         "app.modules.dashboard",
         "app.modules.data_input",
         "app.modules.llm_screening",
+        "app.modules.human_review",
         "app.modules.bertopic_analysis",
         "app.modules.pdf_extraction",
         "app.modules.profile",
@@ -23,6 +24,7 @@ def test_core_modules_import_without_heavy_bertopic_worker() -> None:
         "app.services.projects",
         "app.services.storage",
         "app.services.screening",
+        "app.services.human_review",
         "app.services.bertopic_service",
         "app.services.pdf_service",
     ]

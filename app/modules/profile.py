@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 def _render_account_info(user: dict) -> str:
     ui.section_title(t("account_info"))
     with st.container(border=True):
-        info_col, lang_col = st.columns([2.2, 1.4], vertical_alignment="center")
+        info_col, lang_col = ui.grid_row("profile_language", 8)
         with info_col:
             ui.info_row(t("username"), user["username"])
             ui.info_row(t("email"), user["email"])
@@ -63,7 +63,7 @@ def _render_api_form(user: dict, chosen_lang: str) -> None:
     provider_name_value = ""
     base_url_value = ""
     if mode == "catalog":
-        provider_col, model_col = st.columns(2)
+        provider_col, model_col = ui.grid_row("profile_model", 6, align="top")
         selected_provider_label = provider_col.selectbox(t("provider"), catalog_labels, key="catalog_provider")
         selected_spec = get_provider_spec(selected_provider_label)
         model_options = list(selected_spec.default_models) if selected_spec else []
@@ -73,15 +73,15 @@ def _render_api_form(user: dict, chosen_lang: str) -> None:
 
     with st.form("api_config_form", clear_on_submit=True):
         if mode == "catalog":
-            provider_name = st.text_input(t("provider_name"), value=provider_name_value, disabled=True)
-            base_url = st.text_input(t("base_url"), value=base_url_value, disabled=True)
-            model_name = st.text_input(t("model_name"), value=selected_model, disabled=True)
+            provider_name, base_url, model_name = provider_name_value, base_url_value, selected_model
+            st.caption(f"{t('base_url')} · {base_url}")
         else:
             provider_name = st.text_input(t("provider_name"), value="OpenAI-Compatible")
             base_url = st.text_input(t("base_url"), placeholder="https://api.example.com/v1")
             model_name = st.text_input(t("model_name"), placeholder="gpt-4o-mini")
         api_key = st.text_input(t("api_key"), type="password")
-        submitted = st.form_submit_button(t("save_and_activate"), use_container_width=True)
+        with ui.action_bar():
+            submitted = st.form_submit_button(t("save_and_activate"), type="primary", use_container_width=True)
 
     if not submitted:
         return
@@ -89,7 +89,8 @@ def _render_api_form(user: dict, chosen_lang: str) -> None:
         st.error(t("required_fields_missing"))
         return
     save_api_config(int(user["id"]), provider_name, base_url, api_key, model_name, chosen_lang, activate=True)
-    st.success(t("api_config_saved"))
+    st.session_state["profile_open_section"] = "connections"
+    st.session_state["profile_saved"] = True
     st.rerun()
 
 
@@ -110,45 +111,69 @@ def _render_api_configs(user: dict) -> None:
             ss.DELETE_API_CONFIG_ID,
         )
 
-    ui.section_title(t("saved_api_config_list"), f"{len(configs)}")
+    if not configs:
+        ui.empty_state(t("work_api_none"), t("work_api_prompt"))
+        return
+
+    heading, action = ui.grid_row("connections", 9)
+    with heading:
+        ui.section_title(t("saved_api_config_list"), str(len(configs)))
     test_result = st.empty()
     test_disabled = active_config is None
-    if st.button(t("test_api_config"), key="test_active_api_config", use_container_width=True, disabled=test_disabled):
+    if action.button(t("test_api_config"), key="test_active_api_config", use_container_width=True, disabled=test_disabled):
         try:
             test_result.success(f"{t('api_test_success')}: {test_active_api_config(user_id)}")
         except Exception:
             logger.exception("API config test failed for user_id=%s", user_id)
             test_result.error(f"{t('api_test_failed')}: {t('api_connection_failed')}")
 
-    if not configs:
-        ui.empty_state(t("no_api_configs"), t("api_config_hint"))
-        return
-
-    with ui.fixed_list_container(height=300, hint=t("scroll_more_hint")):
-        header = st.columns([1.5, 2.3, 1.4, 1.2, 1.8])
-        for col, label in zip(header, [t("provider"), t("base_url"), t("model"), t("run_status"), t("actions")]):
-            col.caption(label)
-        ui.row_separator()
+    with st.container(key="connection_rows"):
+        with st.container(key="management_header"):
+            header = st.columns([2, 3, 2, 2, 3])
+            for col, label in zip(header, ("provider", "base_url", "model", "run_status", "actions"), strict=True):
+                col.caption(t(label))
+            ui.row_separator()
 
         for config in configs:
             config_id = int(config["id"])
             is_active_config = active_id == config_id
-            row = st.columns([1.5, 2.3, 1.4, 1.2, 1.8], vertical_alignment="center")
+            row = st.columns([2, 3, 2, 2, 3], vertical_alignment="center")
             row[0].markdown(f"**{config['provider_name']}**")
-            row[1].caption(config["base_url"])
-            row[2].caption(config["model_name"])
+            ui.cell(row[1], t("base_url"), config["base_url"])
+            ui.cell(row[2], t("model"), config["model_name"])
             row[3].markdown(ui.status_pill(t("current_api_in_use") if is_active_config else t("inactive"), active=is_active_config), unsafe_allow_html=True)
             action_cols = row[4].columns(2)
-            if action_cols[0].button(t("set_current_api"), key=f"activate_api_{config_id}", use_container_width=True, disabled=is_active_config):
+            if action_cols[0].button(t("grid_link_model"), key=f"activate_api_{config_id}", use_container_width=True, disabled=is_active_config):
                 activate_api_config(user_id, config_id)
                 st.rerun()
-            if action_cols[1].button(t("delete"), key=f"delete_api_{config_id}", use_container_width=True):
+            with action_cols[1].popover(t("grid_actions"), use_container_width=True):
+                remove = st.button(t("delete"), key=f"delete_api_{config_id}", icon=":material/delete:")
+            if remove:
                 ss.set_value(ss.DELETE_API_CONFIG_ID, config_id)
                 st.rerun()
             ui.row_separator()
 
 
 def render(user: dict) -> None:
-    chosen_lang = _render_account_info(user)
-    _render_api_configs(user)
-    _render_api_form(user, chosen_lang)
+    active = get_active_api_config(int(user["id"]))
+    views = {"connections": t("work_connections"), "add": t("work_add_api")}
+    if not active:
+        views = {"add": t("work_add_api"), "connections": t("work_connections")}
+    views["account"] = t("work_profile")
+    if ss.get(ss.CURRENT_PROJECT_ID) and active:
+        tabs, back = ui.grid_row("profile_views", 9)
+        with tabs:
+            section = ui.switch_view("profile", t("task_views"), views)
+        with back:
+            ui.go_button("dashboard", t("profile_return"), "profile_back", primary=False)
+    else:
+        section = ui.switch_view("profile", t("task_views"), views)
+    if section == "account":
+        _render_account_info(user)
+    elif section == "add":
+        st.caption(t("api_help_intro"))
+        _render_api_form(user, ss.get(ss.LANGUAGE, user.get("preferred_language", "zh-CN")))
+    else:
+        if st.session_state.pop("profile_saved", False):
+            st.success(t("api_config_saved"))
+        _render_api_configs(user)

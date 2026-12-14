@@ -32,6 +32,7 @@ from .utils import app_root, ensure_dir, json_dumps, json_loads, to_json_compati
 logger = logging.getLogger(__name__)
 BERTOPIC_WORKER_TIMEOUT_SECONDS = 600
 BERTopicProgressCallback = Callable[[str], None]
+TOPIC_EXPORT_LABEL = "\u805a\u7c7b"
 
 
 class BERTopicDependencyError(RuntimeError):
@@ -289,6 +290,10 @@ def _legacy_error_from_job(item: dict[str, Any]) -> tuple[str | None, str | None
 
 def _worker_payload_dir(user_id: int, project_id: int) -> Path:
     return ensure_dir(project_exports_root(user_id, project_id) / "_jobs")
+
+
+def _topic_export_path(user_id: int, project_id: int, source_filename: str) -> Path:
+    return source_export_path(user_id, project_id, source_filename, TOPIC_EXPORT_LABEL)
 
 
 def _write_worker_payload(
@@ -596,7 +601,7 @@ def _run_bertopic_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
             (data_file_id, project_id, user_id),
         ) if data_file_id else None
         source_filename = source_row["filename"] if source_row else f"topics_{run_id}.csv"
-        output_path = source_export_path(user_id, project_id, source_filename, "??")
+        output_path = _topic_export_path(user_id, project_id, source_filename)
         save_export_dataframe(work.drop(columns=["text"], errors="ignore"), output_path)
 
         _write_worker_progress(payload, "generating_charts")

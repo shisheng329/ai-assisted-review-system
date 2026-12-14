@@ -343,12 +343,16 @@ def _render_topic_charts(
                 st.warning(t("chart_unavailable"))
 
 
-def _render_topic_results(project_id: int, user_id: int, disabled: bool = False) -> None:
+def _render_topic_results(project_id: int, user_id: int, disabled: bool = False, *, blind: bool = False) -> None:
     runs = list_topic_runs(project_id, user_id)
+    if blind:
+        runs = [run for run in runs if run.get("source_type") == "upload"]
     if not runs:
+        ui.empty_state(t("work_empty"), t("work_empty_help"))
         return
     ui.section_title(t("topic_overview"))
-    selected_run = st.selectbox(
+    source, download = ui.grid_row("topic_results", 8, align="bottom")
+    selected_run = source.selectbox(
         t("bertopic_run"),
         runs,
         format_func=_format_topic_run_label,
@@ -380,7 +384,7 @@ def _render_topic_results(project_id: int, user_id: int, disabled: bool = False)
                 column_config=ui.dataframe_column_config(out_df.columns),
             )
             with output_path.open("rb") as fh:
-                st.download_button(t("export_results"), data=fh.read(), file_name=output_path.name, mime="text/csv")
+                download.download_button(t("export_results"), data=fh.read(), file_name=output_path.name, mime="text/csv", use_container_width=True)
         except ManagedFileMissingError:
             logger.exception("BERTopic output file is missing for run_id=%s", selected_run["id"])
             st.warning(t("result_file_missing"))
@@ -439,7 +443,8 @@ def _render_topic_results(project_id: int, user_id: int, disabled: bool = False)
             lambda: delete_topic_run(project_id, user_id, int(pending_delete_id)),
             ss.PENDING_DELETE_TOPIC_RUN_ID,
         )
-    if st.button(
+    menu = download.popover(t("run_delete_menu"), disabled=disabled, use_container_width=True)
+    if menu.button(
         t("delete_topic_result"),
         key=f"delete_topic_run_{selected_run['id']}",
         use_container_width=True,
@@ -509,6 +514,7 @@ def _run_pending_topic_task(
                 human_review_run_id=human_review_run_id,
                 progress_callback=update_stage,
             )
+        st.session_state[f"{prefix}_open_section"] = "history"
         st.session_state[f"{prefix}_task_notice"] = (
             "success",
             f"{t('run_complete')} #{result['run_id']}",
@@ -542,10 +548,29 @@ def render(project: dict, user: dict) -> None:
     prefix = f"bertopic_{project_id}"
     busy = ss.is_busy()
     _show_task_notice(prefix)
-    ui.section_title(t("run_bertopic"))
+    reviews = list_human_review_runs(project_id, user_id)
+    blind = any(run["status"] == "in_progress" for run in reviews)
+    section = ui.switch_view(prefix, t("task_views"), {
+        "run": t("work_topics"), "history": t("work_analyzed"),
+    }, disabled=busy)
+    if section == "history":
+        for field in ("random_state", "n_neighbors", "n_components", "min_topic_size", "nr_topics"):
+            key = f"{prefix}_{field}"
+            if key in st.session_state:
+                st.session_state[key] = st.session_state[key]
+        if blind:
+            st.info(t("ai_hidden_during_blind_review"))
+        _render_topic_results(project_id, user_id, disabled=busy, blind=blind)
+        return
+    ui.section_title(t("topic_setup"))
+    if blind:
+        st.info(t("ai_hidden_during_blind_review"))
+        ui.go_button("screening_tab_human", t("go_resume"), "topic_review", primary=False)
+    else:
+        st.caption(t("topic_setup_hint"))
     source_mode = st.radio(
         t("source_selection"),
-        ["title_abstract_final_results", "inherit_screening_results", "upload_new_dataset"],
+        ["upload_new_dataset"] if blind else ["title_abstract_final_results", "inherit_screening_results", "upload_new_dataset"],
         format_func=lambda value: t("ai_prescreening_results") if value == "inherit_screening_results" else t(value),
         horizontal=True,
         disabled=busy,
@@ -557,11 +582,12 @@ def render(project: dict, user: dict) -> None:
 
     if source_mode == "title_abstract_final_results":
         review_runs = [
-            run for run in list_human_review_runs(project_id, user_id)
+            run for run in reviews
             if run["status"] == "completed"
         ]
         if not review_runs:
             ui.empty_state(t("no_final_review_results"), t("no_final_review_results_hint"))
+            ui.go_button("screening_tab_human", t("go_blind"), "topic_go_human", primary=False)
         else:
             review_map = {int(run["id"]): run for run in review_runs}
             human_review_run_id = st.selectbox(
@@ -590,6 +616,11 @@ def render(project: dict, user: dict) -> None:
             review_run = get_human_review_run(int(human_review_run_id), project_id, user_id)
             data_file_id = int(review_run["data_file_id"])
             screening_run_id = int(review_run["screening_run_id"])
+            pending_count = sum(row.get("resolution_status") == "pending_adjudication" for row in final_rows)
+            if pending_count:
+                st.caption(t("topic_unresolved").format(count=pending_count))
+                ui.go_button("screening_tab_adjudication", t("go_resolve"), "topic_resolve", primary=False,
+                             context={f"adjudication_review_run_{project_id}": human_review_run_id})
             if eligible_rows:
                 working_df = pd.DataFrame(
                     {
@@ -616,7 +647,8 @@ def render(project: dict, user: dict) -> None:
             except ManagedFileMissingError:
                 logger.exception("Screening export file is missing for run_id=%s", run["id"])
         if not completed_runs:
-            ui.empty_state(t("no_screening_results"), t("source_selection"))
+            ui.empty_state(t("no_screening_results"))
+            ui.go_button("screening", t("ready_screen"), "topic_go_screen", primary=False)
         else:
             chosen_run = st.selectbox(
                 t("screening_run"),
@@ -686,7 +718,7 @@ def render(project: dict, user: dict) -> None:
                     st.caption(f"{t('current_data_source')}: {file_record['filename'] if file_record else upload.name}")
                     preview = (working_df if working_df is not None else preview_df).head(10)
                     st.dataframe(
-                        preview,
+                        preview, height=min(230, 38 + 35 * len(preview)),
                         use_container_width=True,
                         column_config=ui.dataframe_column_config(preview.columns),
                     )
@@ -708,71 +740,74 @@ def render(project: dict, user: dict) -> None:
             st.session_state[f"{prefix}_pending_topic_task"] = {"task_id": task_id, "phase": "run"}
             st.rerun()
 
-    if st.button(t("run_bertopic"), use_container_width=True, disabled=busy or working_df is None):
-        if completed_topic_runs and not st.session_state.get(confirm_overwrite_key):
-            st.session_state[confirm_overwrite_key] = True
-            st.rerun()
+    with st.expander(t("topic_advanced")):
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.number_input(
+            t("random_state"),
+            step=1,
+            key=f"{prefix}_random_state",
+            help=t("random_state_help"),
+            disabled=busy,
+        )
+        col2.number_input(
+            t("n_neighbors"),
+            step=1,
+            key=f"{prefix}_n_neighbors",
+            help=t("n_neighbors_help"),
+            disabled=busy,
+        )
+        col3.number_input(
+            t("n_components"),
+            step=1,
+            key=f"{prefix}_n_components",
+            help=t("n_components_help"),
+            disabled=busy,
+        )
+        col4.number_input(
+            t("min_topic_size"),
+            step=1,
+            key=f"{prefix}_min_topic_size",
+            help=t("min_topic_size_help"),
+            disabled=busy,
+        )
+        col5.number_input(
+            t("nr_topics"),
+            step=1,
+            key=f"{prefix}_nr_topics",
+            help=t("nr_topics_help"),
+            disabled=busy,
+        )
+        st.caption(t("bertopic_default_settings"))
+
+    with ui.action_bar():
+        if st.session_state.get(confirm_overwrite_key):
+            st.warning(t("overwrite_topic_confirm"))
+            confirm_col, cancel_col, _ = st.columns([1.2, 1.2, 4])
+            if confirm_col.button(
+                t("confirm_run"),
+                key=f"{prefix}_confirm_topic_run",
+                use_container_width=True,
+                disabled=busy or working_df is None,
+            ):
+                queue_topic_run()
+            if cancel_col.button(
+                t("cancel"),
+                key=f"{prefix}_cancel_topic_run",
+                use_container_width=True,
+                disabled=busy,
+            ):
+                st.session_state.pop(confirm_overwrite_key, None)
+                st.rerun()
         else:
-            queue_topic_run()
+            summary, action = st.columns([2.5, 1.2], vertical_alignment="center")
+            summary.caption(t("work_topic_ready").format(count=len(working_df)) if working_df is not None else t("work_topic_wait"))
+            if action.button(t("run_bertopic"), type="primary", use_container_width=True, disabled=busy or working_df is None):
+                if completed_topic_runs:
+                    st.session_state[confirm_overwrite_key] = True
+                    st.rerun()
+                else:
+                    queue_topic_run()
 
-    if st.session_state.get(confirm_overwrite_key):
-        st.warning(t("overwrite_topic_confirm"))
-        confirm_col, cancel_col, _ = st.columns([1.2, 1.2, 4])
-        if confirm_col.button(
-            t("confirm_run"),
-            key=f"{prefix}_confirm_topic_run",
-            use_container_width=True,
-            disabled=busy,
-        ):
-            queue_topic_run()
-        if cancel_col.button(
-            t("cancel"),
-            key=f"{prefix}_cancel_topic_run",
-            use_container_width=True,
-            disabled=busy,
-        ):
-            st.session_state.pop(confirm_overwrite_key, None)
-            st.rerun()
-
-    col1, col2, col3, col4, col5 = st.columns(5)
-    col1.number_input(
-        t("random_state"),
-        step=1,
-        key=f"{prefix}_random_state",
-        help=t("random_state_help"),
-        disabled=busy,
-    )
-    col2.number_input(
-        t("n_neighbors"),
-        step=1,
-        key=f"{prefix}_n_neighbors",
-        help=t("n_neighbors_help"),
-        disabled=busy,
-    )
-    col3.number_input(
-        t("n_components"),
-        step=1,
-        key=f"{prefix}_n_components",
-        help=t("n_components_help"),
-        disabled=busy,
-    )
-    col4.number_input(
-        t("min_topic_size"),
-        step=1,
-        key=f"{prefix}_min_topic_size",
-        help=t("min_topic_size_help"),
-        disabled=busy,
-    )
-    col5.number_input(
-        t("nr_topics"),
-        step=1,
-        key=f"{prefix}_nr_topics",
-        help=t("nr_topics_help"),
-        disabled=busy,
-    )
-    st.caption(t("bertopic_default_settings"))
-
-    _render_topic_results(project_id, user_id, disabled=busy)
     _run_pending_topic_task(
         prefix, project_id, user_id, working_df, source_mode,
         data_file_id, screening_run_id, human_review_run_id,

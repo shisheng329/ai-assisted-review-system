@@ -5,6 +5,7 @@ import pandas as pd
 from app import session_state as session
 from app.modules import bertopic_analysis
 from app.modules import llm_screening
+from app.modules import human_review
 from app.modules import pdf_extraction
 
 
@@ -12,9 +13,53 @@ def _patch_session_state(monkeypatch) -> dict[str, object]:
     state: dict[str, object] = {}
     monkeypatch.setattr(session.st, "session_state", state)
     monkeypatch.setattr(llm_screening.st, "session_state", state)
+    monkeypatch.setattr(human_review.st, "session_state", state)
     monkeypatch.setattr(bertopic_analysis.st, "session_state", state)
     monkeypatch.setattr(pdf_extraction.st, "session_state", state)
     return state
+
+
+def test_human_review_decision_state_normalization(monkeypatch) -> None:
+    state = _patch_session_state(monkeypatch)
+    record = {"record_key": "record-1"}
+    decision_key = human_review._record_widget_key(1, "record-1", "decision")
+
+    human_review._initialize_record_widgets(1, record, None)
+    assert state[decision_key] is None
+
+    state[decision_key] = ""
+    human_review._initialize_record_widgets(1, record, None)
+    assert state[decision_key] is None
+
+    state[decision_key] = "invalid"
+    human_review._initialize_record_widgets(1, record, {"decision": "include"})
+    assert state[decision_key] == "include"
+
+    state[decision_key] = " MAYBE "
+    human_review._initialize_record_widgets(1, record, {"decision": "include"})
+    assert state[decision_key] == "maybe"
+
+
+def test_human_review_autosave_ignores_missing_or_invalid_decisions(monkeypatch) -> None:
+    state = _patch_session_state(monkeypatch)
+    record = {"record_key": "record-2"}
+    human_review._initialize_record_widgets(2, record, None)
+    decision_key = human_review._record_widget_key(2, "record-2", "decision")
+    saved_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(human_review, "save_human_review", lambda *args: saved_calls.append(args))
+    monkeypatch.setattr(human_review.st, "toast", lambda *args, **kwargs: None)
+
+    for value in (None, "", "none", "invalid"):
+        state[decision_key] = value
+        human_review._autosave_record(2, 10, 20, record, None)
+
+    assert saved_calls == []
+
+    state[decision_key] = " INCLUDE "
+    human_review._autosave_record(2, 10, 20, record, None)
+
+    assert len(saved_calls) == 1
+    assert saved_calls[0][4] == "include"
 
 
 def test_busy_state_lifecycle_rejects_duplicate_tasks(monkeypatch) -> None:

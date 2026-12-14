@@ -13,6 +13,21 @@ def _configure(monkeypatch, tmp_path):
     monkeypatch.setenv("EXPORTS_PATH", str(tmp_path / "exports-v2"))
 
 
+def test_topic_export_path_preserves_chinese_filename(monkeypatch, tmp_path) -> None:
+    _configure(monkeypatch, tmp_path)
+    topic = importlib.import_module("app.services.bertopic_service")
+
+    output_path = topic._topic_export_path(
+        1,
+        2,
+        "20260625-\u7ec8sheet1_159\u7bc7\u57fa\u7840\u4fe1\u606f.csv",
+    )
+
+    assert output_path.name == "20260625-\u7ec8sheet1_159\u7bc7\u57fa\u7840\u4fe1\u606f-\u805a\u7c7b.csv"
+    assert output_path.parent == tmp_path / "exports-v2" / "user_1" / "project_2"
+    assert not set('<>:"/\\|?*').intersection(output_path.name)
+
+
 def test_bertopic_run_persists_human_review_source_without_heavy_worker(monkeypatch, tmp_path) -> None:
     _configure(monkeypatch, tmp_path)
     db = importlib.import_module("app.services.db")
